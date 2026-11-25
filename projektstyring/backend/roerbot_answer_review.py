@@ -37,6 +37,7 @@ def review_answer(
     answer: str,
     available_columns: dict[str, list[str]],
     completed_joins: list[dict[str, Any]],
+    investigation_results: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """
     Bed en separat AI-gennemgang kontrollere svaret.
@@ -52,12 +53,15 @@ def review_answer(
     evidence = {
         "available_columns": available_columns,
         "completed_joins": completed_joins,
+        "investigation_results": investigation_results or [],
         "tool_guarantees": {
             "project_filter": (
                 "Projektfilteret anvendes automatisk af "
-                "read_c5-adapteren på databaseforespørgslen. "
-                "PROJNUMBER behøver derfor ikke være blandt "
-                "de returnerede kolonner."
+                "projektlæseren på databaseforespørgslen. "
+                "Projektidentifikatoren behøver derfor ikke være "
+                "blandt de returnerede kolonner. "
+                "Kræv ikke gentagen kontrol af projektfilteret "
+                "uden konkret evidens for en fejl."
             ),
             "join_validation": (
                 "completed_joins indeholder faktisk udførte "
@@ -75,7 +79,15 @@ def review_answer(
                 "Undersøg, om svaret dækker alle dele af "
                 "brugerens oprindelige spørgsmål. "
                 "Kontrollér om de nødvendige oplysninger "
-                "faktisk findes i de hentede felter. "
+                "findes i den samlede fremlagte evidens. "
+                "Investigation_results indeholder resultater "
+                "fra gennemførte undersøgelsesværktøjer, "
+                "herunder faktiske optællinger, dokumentation "
+                "og undersøgelsens begrænsninger. "
+                "Et felt kan være undersøgt gennem disse "
+                "værktøjer uden at stå i available_columns. "
+                "Anvend de dokumenterede kodeoversættelser "
+                "frem for sproglige hypoteser om feltnavne. "
                 "Skeln mellem feltnavne, identifikatorer, "
                 "adresser og forretningsbegreber. "
                 "Hvis et begreb ikke kan knyttes sikkert "
@@ -87,7 +99,22 @@ def review_answer(
                 "Returner udelukkende gyldig JSON med felterne "
                 "complete (boolean), issues (liste af tekst) "
                 "og suggested_action (tekst). "
-                "Vær kritisk, men opfind ikke problemer."
+                "Vær kritisk, men opfind ikke problemer. "
+                "Vurdér tilstrækkelighed i forhold til det "
+                "konkrete spørgsmål, ikke alle tænkelige "
+                "forretningsmæssige fortolkninger. "
+                "Skeln mellem dokumenteret kodebetydning, "
+                "faktiske data og verificeret forretningslogik. "
+                "Manglende forretningsverificering gør ikke "
+                "en korrekt afgrænset optælling ugyldig. "
+                "Kræv kun joins, hvis spørgsmålet kræver dem. "
+                "Et svar med relevante forbehold kan være komplet. "
+                "Markér complete=true, når spørgsmålet er "
+                "tilstrækkeligt besvaret på det foreliggende grundlag. "
+                "Markér kun complete=false ved konkrete, væsentlige "
+                "mangler, som påvirker svarets korrekthed. "
+                "Foreslå ikke supplerende undersøgelser alene "
+                "for at eliminere hypotetisk usikkerhed."
             ),
         },
         {
