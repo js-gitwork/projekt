@@ -135,3 +135,171 @@ def prepare_investigation_memory(
         })
 
     return prepared
+
+
+def prepare_distribution_method(
+    result: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Forbered en genanvendelig fordelingsmetode."""
+
+    if not isinstance(result, dict):
+        raise TypeError("Resultatet skal være et objekt.")
+
+    if result.get("status") != "provisional_data_retrieved":
+        return []
+
+    selected = result.get("selected_field")
+    review = result.get("evidence_review")
+    data = result.get("data")
+
+    if not all(
+        isinstance(item, dict)
+        for item in (selected, review, data)
+    ):
+        return []
+
+    if review.get("status") not in (
+        "candidate_retained",
+        "candidate_revised",
+    ):
+        return []
+
+    if review.get("preferred_candidate") != selected:
+        return []
+
+    table = selected.get("table")
+    column = selected.get("column")
+
+    if not all(
+        isinstance(value, str) and value.strip()
+        for value in (table, column)
+    ):
+        return []
+
+    if (
+        data.get("table") != table
+        or data.get("column") != column
+        or data.get("project_id") != result.get("project_id")
+        or review.get("project_id") != result.get("project_id")
+        or data.get("source") != "c5"
+        or data.get("status") != "data_retrieved"
+    ):
+        return []
+
+    if data.get("knowledge_search_complete") is not True:
+        return []
+
+    if data.get("all_observed_codes_documented") is not True:
+        return []
+
+    if data.get("documentation_errors"):
+        return []
+
+    distribution = data.get("distribution")
+
+    if not isinstance(distribution, list) or not distribution:
+        return []
+
+    total = data.get("total_rows")
+
+    if type(total) is not int or total <= 0:
+        return []
+
+    counts = []
+
+    for item in distribution:
+
+        if not isinstance(item, dict):
+            return []
+
+        count = item.get("count")
+
+        if type(count) is not int or count <= 0:
+            return []
+
+        if item.get("label_authoritative") is not True:
+            return []
+
+        if item.get("documentation_conflicts"):
+            return []
+
+        counts.append(count)
+
+    if sum(counts) != total:
+        return []
+
+    values = [item.get("value") for item in distribution]
+
+    if not all(isinstance(value, str) for value in values):
+        return []
+
+    if len(set(values)) != len(values):
+        return []
+
+    documentation_keys = set()
+
+    for item in distribution:
+        evidence = item.get("documentation_evidence", [])
+
+        if not isinstance(evidence, list) or not evidence:
+            return []
+
+        for reference in evidence:
+            if not isinstance(reference, dict):
+                return []
+
+            key = reference.get("knowledge_key")
+
+            if not isinstance(key, str) or not key:
+                return []
+
+            documentation_keys.add(key)
+
+    knowledge_key = (
+        f"method:field_distribution:v1:{table}:{column}"
+    )
+
+    description = (
+        f"Fordeling og optælling af registreringer "
+        f"efter dokumenterede kodebetegnelser "
+        f"i C5-feltet {table}.{column}."
+    )
+
+    definition = {
+        "method_version": 1,
+        "operation": "field_distribution",
+        "scope": "single_project",
+        "table": table,
+        "column": column,
+        "aggregation": "count_rows_by_value",
+        "result_unit": "table_rows",
+        "label_strategy": "documented_enum",
+        "documentation_keys": sorted(documentation_keys),
+        "execution": "execute_field_distribution",
+        "validation": [
+            "current_schema",
+            "complete_project_read",
+            "consistent_row_count",
+            "documented_code_labels",
+        ],
+        "evidence_method": (
+            "successful_reviewed_field_distribution"
+        ),
+        "business_meaning_verified": False,
+    }
+
+    return [{
+        "source_key": "c5",
+        "knowledge_key": knowledge_key,
+        "knowledge_type": "investigation_method",
+        "description": description,
+        "definition": definition,
+        "actor": "python:plan_engine",
+        "reason": (
+            "Genanvendelig metode observeret under "
+            "gennemført planbaseret undersøgelse"
+        ),
+        "intended_verification_status": "discovered",
+        "saved": False,
+    }]
+

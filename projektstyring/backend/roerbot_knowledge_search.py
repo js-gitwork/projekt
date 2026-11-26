@@ -1,18 +1,4 @@
-
-"""Komplet, målrettet søgning i Rørbots KnowledgeCatalog.
-
-Søger i alle relevante katalogposter uden at ændre
-den eksisterende grænse i KnowledgeRepository.list_entries().
-
-Kun de bedst rangerede resultater returneres til agenten.
-
-Bevarer:
-- Kildeafgrænsning til C5
-- Skemafingerprint
-- Beskyttelse mod deprecated viden
-- Verificeringsstatus
-- Læsende databaseadgang
-"""
+"""Målrettet søgning i Rørbots aktive KnowledgeCatalog."""
 
 from __future__ import annotations
 
@@ -23,11 +9,44 @@ from typing import Any
 from sqlalchemy import select
 
 from projektstyring.backend.database.connection import SessionLocal
-from projektstyring.backend.knowledge_service import KnowledgeService
-from projektstyring.backend.db_models.knowledge import KnowledgeEntry
+from projektstyring.backend.knowledge_service import (
+    KnowledgeService,
+    _is_documented_field_dictionary,
+)
+from projektstyring.backend.db_models.knowledge import (
+    KnowledgeEntry,
+)
+
+
+STOP_WORDS = {
+    "c5",
+    "vpo",
+    "felt",
+    "field",
+    "definition",
+    "meaning",
+    "data",
+    "system",
+    "database",
+    "og",
+    "i",
+    "af",
+    "for",
+    "med",
+    "som",
+    "til",
+    "the",
+    "and",
+    "of",
+    "in",
+    "to",
+    "a",
+    "an",
+}
 
 
 def _tokens(value: str) -> list[str]:
+
     return re.findall(
         r"[^\W_]+",
         value.casefold(),
@@ -35,12 +54,144 @@ def _tokens(value: str) -> list[str]:
     )
 
 
+def _search_terms(query: str) -> list[str]:
+
+    tokens = list(dict.fromkeys(_tokens(query)))
+
+    meaningful = [
+        token
+        for token in tokens
+        if token not in STOP_WORDS
+        and len(token) >= 2
+    ]
+
+    return meaningful or tokens
+
+
+def _calculate_score(
+    *,
+    query: str,
+    terms: list[str],
+    key: str,
+    description: str,
+    definition_text: str,
+) -> int:
+
+    key = key.casefold()
+    description = description.casefold()
+    definition_text = definition_text.casefold()
+
+    if key == query.casefold():
+        return 10000
+
+    key_tokens = set(_tokens(key))
+    description_tokens = set(_tokens(description))
+    definition_tokens = set(_tokens(definition_text))
+
+    score = 0
+    matched_terms = 0
+
+    for term in terms:
+
+        matched = False
+
+        if term in key_tokens:
+            score += 12
+            matched = True
+
+        elif term in key:
+            score += 5
+            matched = True
+
+        if term in description_tokens:
+            score += 7
+            matched = True
+
+        elif term in description:
+            score += 3
+            matched = True
+
+        if term in definition_tokens:
+            score += 3
+            matched = True
+
+        elif term in definition_text:
+            score += 1
+            matched = True
+
+        if matched:
+            matched_terms += 1
+
+    if not matched_terms:
+        return 0
+
+    score += matched_terms * 5
+
+    if matched_terms == len(terms):
+        score += 20
+
+    return score
+
+
+def _assess_source(
+    session,
+    entry,
+) -> dict[str, Any]:
+
+    if _is_documented_field_dictionary(session, entry):
+
+        return {
+            "classification": "documented_field_metadata",
+            "priority": 80,
+            "documented_scope": [
+                "field",
+                "label",
+                "data_type",
+                "enum_text",
+            ],
+            "business_meaning_verified": (
+                entry.verification_status
+                == "business_verified"
+            ),
+            "note": (
+                "Dokumenteret feltmetadata, "
+                "ikke yderligere forretningsregler."
+            ),
+        }
+
+    if entry.verification_status == "business_verified":
+
+        return {
+            "classification": "business_verified",
+            "priority": 100,
+        }
+
+    if entry.verification_status == "technically_verified":
+
+        return {
+            "classification": "technically_verified",
+            "priority": 90,
+            "note": (
+                "Teknisk verificering beviser ikke "
+                "automatisk forretningsbetydning."
+            ),
+        }
+
+    return {
+        "classification": "unverified_hypothesis",
+        "priority": 10,
+        "note": (
+            "Tidligere erfaring eller hypotese. "
+            "Kræver selvstændig efterprøvning."
+        ),
+    }
+
+
 def search_knowledge(
     query: str,
     limit: int = 10,
     knowledge_type: str | None = None,
 ) -> dict[str, Any]:
-    """Søg i hele det aktive C5-videnskatalog."""
 
     query = str(query or "").strip()
 
@@ -50,13 +201,15 @@ def search_knowledge(
     if type(limit) is not int or not 1 <= limit <= 20:
         raise ValueError("Limit skal være mellem 1 og 20.")
 
-    terms = list(dict.fromkeys(_tokens(query)))
+    terms = _search_terms(query)
 
     if not terms:
         raise ValueError("Søgeord indeholder ingen ord.")
 
     with SessionLocal() as session:
+
         service = KnowledgeService(session)
+
         source = service.repository.get_source("c5")
 
         if source is None:
@@ -79,7 +232,8 @@ def search_knowledge(
 
         if knowledge_type is not None:
             statement = statement.where(
-                KnowledgeEntry.knowledge_type == knowledge_type
+                KnowledgeEntry.knowledge_type
+                == knowledge_type
             )
 
         statement = statement.order_by(
@@ -89,68 +243,73 @@ def search_knowledge(
         matches = []
         scanned = 0
 
-        for entry in session.scalars(
-            statement.execution_options(yield_per=100)
-        ):
+        for entry in session.scalars(statement):
+
             scanned += 1
 
             definition = entry.definition or {}
-
-            key = str(entry.knowledge_key).casefold()
-            description = str(entry.description).casefold()
 
             definition_text = json.dumps(
                 definition,
                 ensure_ascii=False,
                 default=str,
-            ).casefold()
+            )
 
-            score = 0
+            score = _calculate_score(
+                query=query,
+                terms=terms,
+                key=entry.knowledge_key,
+                description=entry.description,
+                definition_text=definition_text,
+            )
 
-            for term in terms:
-                if term in key:
-                    score += 5
-                if term in description:
-                    score += 3
-                if term in definition_text:
-                    score += 1
+            if score:
 
-            if score == 0:
-                continue
+                matches.append((score, entry))
 
-            matches.append({
+        matches.sort(
+            key=lambda item: (
+                -item[0],
+                item[1].knowledge_key,
+            )
+        )
+
+        results = []
+
+        for score, entry in matches[:limit]:
+
+            definition = entry.definition or {}
+
+            results.append({
                 "score": score,
                 "knowledge_key": entry.knowledge_key,
                 "knowledge_type": entry.knowledge_type,
                 "description": entry.description,
                 "definition": definition,
-                "verification_status": entry.verification_status,
+                "verification_status": (
+                    entry.verification_status
+                ),
                 "documentation_source": definition.get(
                     "documentation_source"
                 ),
+                "source_assessment": _assess_source(
+                    session, entry
+                ),
             })
-
-        matches.sort(
-            key=lambda item: (
-                -item["score"],
-                item["knowledge_key"],
-            )
-        )
-
-        results = matches[:limit]
 
         return {
             "query": query,
+            "search_terms": terms,
             "matches": results,
             "returned_count": len(results),
             "total_matches_in_scanned_entries": len(matches),
             "scanned_entries": scanned,
             "search_complete": True,
             "note": (
-                "Hele det aktive C5-katalog er gennemsøgt. "
-                "Kun de bedst rangerede resultater returneres. "
-                "Tekstligt match beviser ikke feltets betydning. "
-                "Dokumenteret metadata og verificeret "
-                "forretningsviden er forskellige ting."
+                "Hele det aktive katalog inden for "
+                "den valgte vidensafgrænsning er gennemsøgt. "
+                "Relevans er ikke det samme som bevisværdi. "
+                "Anvend source_assessment og videnspostens "
+                "oprindelige begrænsninger."
             ),
         }

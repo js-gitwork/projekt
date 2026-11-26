@@ -3,6 +3,29 @@ from __future__ import annotations
 
 import json
 
+from projektstyring.backend.roerbot_technical_context import (
+    build_technical_context,
+)
+
+from projektstyring.backend.roerbot_learning_review import (
+    review_learning,
+    WRITE_TOOLS,
+)
+
+from projektstyring.backend.roerbot_investigation_state import (
+    InvestigationState,
+)
+from projektstyring.backend.roerbot_query_planner import (
+    create_query_plan,
+)
+from projektstyring.backend.roerbot_progress_review import (
+    review_progress,
+)
+
+from projektstyring.backend.roerbot_c5_query import validate_sql
+
+from projektstyring.backend.c5_sync.reader import C5_DATASET
+
 from projektstyring.backend.ai_gateway import ai
 from projektstyring.backend.roerbot_answer_review import review_answer
 from projektstyring.backend.roerbot_data_agent import (
@@ -123,7 +146,11 @@ TOOLS = [
     },
 ]
 
-TOOLS.extend(KNOWLEDGE_TOOLS)
+TOOLS.extend(
+    tool
+    for tool in KNOWLEDGE_TOOLS
+    if tool["function"]["name"] != "recall_knowledge"
+)
 TOOLS.extend(RELATIONSHIP_TOOLS)
 TOOLS.extend(DISCOVERY_TOOLS)
 TOOLS.extend(CLARIFICATION_TOOLS)
@@ -151,6 +178,8 @@ def main(
     datasets = {}
     joins = []
     investigation_results = []
+    sql_cache = {}
+    sql_cache_hits = 0
     successful_reads = 0
     review_attempts = 0
 
@@ -179,7 +208,33 @@ def main(
                 "Find den faktiske betydning af efterspurgte "
                 "felter frem for at gætte ud fra feltnavne. "
                 "Du må selv vælge tabeller, felter og relationer. "
-                "Projektet filtreres automatisk. "
+                f"Det aktuelle projekt er {project_id}. "
+                f"Det konfigurerede C5-firma er {C5_DATASET}. "
+                "Almindelige projektværktøjer filtrerer automatisk. "
+                "query_c5 filtrerer IKKE automatisk. "
+                "Du skal selv afgrænse SQL korrekt efter "
+                "informationsbehov, DATASET og PROJNUMBER. "
+                "Ved projektfiltrering skal du tage højde for "
+                "mellemrum og forskelle i store og små bogstaver. "
+                "Ved joins skal du kontrollere firmaafgrænsning "
+                "og projektrelationer, hvor det er relevant. "
+                "Brug query_c5 til deterministiske beregninger "
+                "frem for at tælle eller summere rækker mentalt. "
+                "Identiske SQL-forespørgsler genbruger resultatet "
+                "inden for den aktuelle undersøgelse. "
+                "Et cache_hit betyder, at undersøgelsen allerede "
+                "er gennemført. Gentag ikke samme forespørgsel. "
+                "Brug SQL til at efterprøve tidligere erfaringer "
+                "og undersøge alternative forklaringer. "
+                "Søg også efter evidens, som kan modsige "
+                "dine egne hypoteser. "
+                "Genbrug tidligere erfaringer, men betragt ikke "
+                "en gemt hypotese som selvstændigt bevis. "
+                "Skeln mellem registreringer, fysiske mængder, "
+                "udført arbejde og godkendelsesstatus. "
+                "Kontrollér may_be_truncated ved SQL-resultater. "
+                "En teknisk korrekt SQL-beregning beviser ikke "
+                "automatisk den forretningsmæssige fortolkning. "
                 "Du må ikke gætte, hvilke rækker der hører sammen. "
                 "Brug join_project_rows til at sammenkoble data. ""Brug verify_knowledge_relationship, når du vil "
                 "efterprøve en gemt C5-relation teknisk. "
@@ -252,6 +307,84 @@ def main(
         },
     ]
 
+    investigation_state = InvestigationState(
+        question=messages[1]["content"],
+        project_id=project_id,
+    )
+
+    initial_plan = create_query_plan(
+        messages[1]["content"],
+        project_id=project_id,
+    )
+
+    investigation_state.set_initial_plan(
+        initial_plan.discovery_requirements()
+    )
+
+    print()
+    print("=== INDLEDENDE DATAPLAN ===")
+    print(json.dumps(
+        investigation_state.initial_plan,
+        ensure_ascii=False,
+        indent=2,
+    ))
+
+    messages.append({
+        "role": "user",
+        "content": (
+            "Følgende dataplan beskriver informationsbehovet. "
+            "Brug den som udgangspunkt, men revider din "
+            "arbejdsstrategi efter hvert nyt værktøjsresultat. "
+            "Undgå handlinger, som ikke bidrager til målet. "
+            + json.dumps(
+                investigation_state.initial_plan,
+                ensure_ascii=False,
+            )
+        ),
+    })
+
+    technical_context = build_technical_context(
+        project_id=project_id,
+    )
+
+    technical_action = investigation_state.record_action(
+        round_no=0,
+        tool="search_knowledge",
+        arguments={
+            "mode": "automatic_technical_context",
+        },
+        result=technical_context,
+        success=True,
+    )
+
+    print()
+    print("=== TEKNISK ARBEJDSKONTEKST ===")
+    print(json.dumps(
+        technical_context,
+        ensure_ascii=False,
+        indent=2,
+    ))
+
+    messages.append({
+        "role": "user",
+        "content": (
+            "Python har genfundet tekniske erfaringer "
+            "relevante for den aktuelle arbejdsopgave. "
+            "Vurder metoderne og deres begraensninger, "
+            "inden du foretager databaseforespoergsler. "
+            "Genfinding er ikke ny evidens. "
+            + json.dumps(
+                technical_context,
+                ensure_ascii=False,
+                default=str,
+            )
+        ),
+    })
+
+    actions_since_review = 0
+    errors_since_review = 0
+    continuation_requests = set()
+
     for round_no in range(1, MAX_ROUNDS + 1):
         print(f"\n=== Runde {round_no} ===")
 
@@ -270,6 +403,94 @@ def main(
         messages.append(message.model_dump(exclude_none=True))
 
         if not calls:
+
+            action_count = len(investigation_state.actions)
+
+            latest = (
+                investigation_state.plan_revisions[-1]
+                if investigation_state.plan_revisions
+                else None
+            )
+
+            if (
+                latest is None
+                or latest["after_action"] != action_count
+            ):
+                try:
+                    latest = review_progress(
+                        investigation_state
+                    )
+
+                    actions_since_review = 0
+                    errors_since_review = 0
+
+                    print()
+                    print("=== AFSLUTTENDE PLANVURDERING ===")
+                    print(json.dumps(
+                        latest,
+                        ensure_ascii=False,
+                        indent=2,
+                    ))
+
+                except Exception as error:
+                    latest = None
+
+                    print(
+                        "AFSLUTTENDE PLANVURDERING FEJLEDE:",
+                        type(error).__name__,
+                        str(error),
+                    )
+
+            completion_decision = (
+                latest["completion_decision"]
+                if latest is not None
+                else "answer_limited"
+            )
+
+            if (
+                completion_decision == "continue"
+                and round_no <= MAX_ROUNDS - 2
+                and action_count not in continuation_requests
+            ):
+                continuation_requests.add(action_count)
+
+                print()
+                print("=== UNDERSOEGELSEN FORTSAETTER ===")
+
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        "Din foreslaaede afslutning er for tidlig. "
+                        "Fremdriftsvurderingen har identificeret "
+                        "konkrete muligheder for yderligere evidens. "
+                        "Udfoer relevante undersoegelser frem for "
+                        "at gentage dit tidligere svar. "
+                        "Bevar det oprindelige informationsbehov. "
+                        + json.dumps(
+                            latest,
+                            ensure_ascii=False,
+                        )
+                    ),
+                })
+
+                continue
+
+            plan_resolved = (
+                completion_decision == "answer_resolved"
+                and bool(investigation_state.requirements)
+                and all(
+                    item["status"] == "supported"
+                    for item in investigation_state.requirements
+                )
+            )
+
+            print()
+            print(
+                "Arbejdsplanens afslutningsbeslutning:",
+                completion_decision,
+            )
+            print("Informationskrav underbygget:", plan_resolved)
+
             available_columns = {
                 table: sorted({
                     column
@@ -297,6 +518,9 @@ def main(
                     available_columns=available_columns,
                     completed_joins=completed_joins,
                     investigation_results=investigation_results,
+                    investigation_state=(
+                        investigation_state.progress_summary()
+                    ),
                 )
             except Exception as error:
                 review = {
@@ -307,6 +531,25 @@ def main(
                     ],
                     "suggested_action": "Undersøg svaret igen.",
                 }
+
+            if (
+                not plan_resolved
+                and review.get("information_resolved") is True
+            ):
+                review["complete"] = False
+                review["information_resolved"] = False
+
+                review.setdefault("issues", []).append(
+                    "Svaret erklaerer informationsbehovet "
+                    "afklaret, men arbejdsplanens krav er "
+                    "ikke alle underbygget."
+                )
+
+                review["suggested_action"] = (
+                    "Afklar de resterende krav eller formuler "
+                    "et korrekt afgraenset svar, der tydeligt "
+                    "beskriver manglende evidens."
+                )
 
             if not review["complete"] and review_attempts < 2:
                 review_attempts += 1
@@ -351,11 +594,36 @@ def main(
                     "mulige mangler efter kontrol."
                 )
             print("\n=== MISTRALS SVAR ===\n")
-            print(message.content or "(Tomt svar)")
+            if review["complete"]:
+                print(message.content or "(Tomt svar)")
+            else:
+                print(
+                    "Undersoegelsen kunne ikke levere et "
+                    "tilstraekkeligt underbygget svar."
+                )
+                print(
+                    "Den foreslaaede konklusion tilbageholdes, "
+                    "fordi vaesentlige mangler ikke er afklaret."
+                )
+                print(json.dumps(
+                    review,
+                    ensure_ascii=False,
+                    indent=2,
+                ))
 
             print("\n=== DATAKONTROL ===")
             print("Vellykkede læsninger:", successful_reads)
             print("Sammenkoblinger:", len(joins))
+            print(
+                "Registrerede handlinger:",
+                len(investigation_state.actions),
+            )
+            print(
+                "Dynamiske planrevisioner:",
+                len(investigation_state.plan_revisions),
+            )
+            print("Unikke SQL-forespoergsler:", len(sql_cache))
+            print("SQL-cachegenbrug:", sql_cache_hits)
 
             if joins:
                 for item in joins:
@@ -387,6 +655,9 @@ def main(
 
         for call in calls:
             name = call.function.name
+            args = {}
+            action_success = False
+            result = None
 
             try:
                 if name not in allowed_tool_names:
@@ -447,6 +718,39 @@ def main(
                         result["evidence_id"],
                     )
 
+                elif name == "query_c5":
+                    if set(args) != {"sql"}:
+                        raise ValueError(
+                            "Ugyldige SQL-argumenter."
+                        )
+
+                    cache_key = validate_sql(args["sql"])
+
+                    if cache_key in sql_cache:
+                        sql_cache_hits += 1
+
+                        result = {
+                            **sql_cache[cache_key],
+                            "cache_hit": True,
+                            "cache_scope": "current_investigation",
+                        }
+
+                        print("SQL-CACHE: Genbruger tidligere resultat")
+
+                    else:
+                        result = execute_discovery_tool(
+                            name,
+                            args,
+                            project_id=project_id,
+                        )
+
+                        sql_cache[cache_key] = dict(result)
+
+                        result = {
+                            **result,
+                            "cache_hit": False,
+                        }
+
                 elif name in DISCOVERY_TOOL_NAMES:
                     result = execute_discovery_tool(
                         name,
@@ -455,7 +759,61 @@ def main(
                     )
 
                 elif name in KNOWLEDGE_TOOL_NAMES:
-                    result = execute_knowledge_tool(name, args)
+
+                    if name in WRITE_TOOLS:
+
+                        learning_review = review_learning(
+                            state=investigation_state,
+                            operation=name,
+                            proposal=args,
+                        )
+
+                        print()
+                        print("=== LAERINGSVURDERING ===")
+
+                        print(json.dumps(
+                            learning_review,
+                            ensure_ascii=False,
+                            indent=2,
+                        ))
+
+                        if learning_review["decision"] == "accept":
+
+                            result = execute_knowledge_tool(
+                                name,
+                                args,
+                            )
+
+                            result = {
+                                **result,
+                                "learning_review": learning_review,
+                                "independent_verification": False,
+                            }
+
+                        else:
+
+                            result = {
+                                "saved": False,
+                                "status": "learning_not_accepted",
+                                "error": (
+                                    "Forslaget blev ikke accepteret "
+                                    "af laeringsvurderingen."
+                                ),
+                                "learning_review": learning_review,
+                                "next_action": (
+                                    "Vurder kritikken. Revider "
+                                    "forslaget, indhent yderligere "
+                                    "evidens eller opgiv forslaget. "
+                                    "Gentag ikke et uaendret forslag."
+                                ),
+                            }
+
+                    else:
+
+                        result = execute_knowledge_tool(
+                            name,
+                            args,
+                        )
 
                 elif name == "describe_table":
                     result = [
@@ -590,6 +948,24 @@ def main(
                 else:
                     raise ValueError("Ukendt værktøj.")
 
+                if name == "query_c5":
+                    if not result.get("cache_hit"):
+                        successful_reads += 1
+
+                    investigation_results.append({
+                        "tool": name,
+                        "question": question,
+                        "status": "data_retrieved",
+                        "data": result,
+                    })
+
+                    print(
+                        "SQL-resultat:",
+                        result["returned_rows"],
+                        "| Mulig afkortning:",
+                        result["may_be_truncated"],
+                    )
+
                 if name == "investigate_field_distribution":
                     if isinstance(result, dict):
                         investigation_results.append({
@@ -611,6 +987,11 @@ def main(
                     default=str,
                 )
 
+                action_success = not (
+                    isinstance(result, dict)
+                    and bool(result.get("error"))
+                )
+
             except Exception as error:
                 print(
                     "FEJL:",
@@ -618,16 +999,90 @@ def main(
                     str(error),
                 )
 
-                content = json.dumps({
+                result = {
                     "error": str(error),
                     "type": type(error).__name__,
-                })
+                }
+
+                content = json.dumps(result)
 
             messages.append({
                 "role": "tool",
                 "tool_call_id": call.id,
                 "content": content,
             })
+
+            action = investigation_state.record_action(
+                round_no=round_no,
+                tool=name,
+                arguments=(
+                    args if isinstance(args, dict) else {}
+                ),
+                result=result,
+                success=action_success,
+            )
+
+            actions_since_review += 1
+
+            if not action_success:
+                errors_since_review += 1
+
+            cache_hit = (
+                isinstance(result, dict)
+                and result.get("cache_hit") is True
+            )
+
+            print(
+                "Evidens-ID:", action["action_id"],
+                "| Teknisk succes:", action_success,
+            )
+
+            should_review = (
+                actions_since_review >= 5
+                or errors_since_review >= 2
+                or cache_hit
+            )
+
+            if should_review:
+                actions_since_review = 0
+                errors_since_review = 0
+
+                try:
+                    revision = review_progress(
+                        investigation_state
+                    )
+
+                    print()
+                    print("=== DYNAMISK PLANREVISION ===")
+                    print(json.dumps(
+                        revision,
+                        ensure_ascii=False,
+                        indent=2,
+                    ))
+
+                    messages.append({
+                        "role": "user",
+                        "content": (
+                            "Den strategiske fremdriftsvurdering "
+                            "har revideret arbejdsplanen. "
+                            "Vurder anbefalingerne kritisk mod "
+                            "den faktiske evidens. "
+                            "Tilpas din næste handling. "
+                            "Hvis informationsbehovet er afklaret, "
+                            "afslut og gem relevante erfaringer. "
+                            + json.dumps(
+                                revision,
+                                ensure_ascii=False,
+                            )
+                        ),
+                    })
+
+                except Exception as error:
+                    print(
+                        "FREMDRIFTSVURDERING FEJLEDE:",
+                        type(error).__name__,
+                        str(error),
+                    )
 
     print(
         "\nUndersøgelsen blev ikke afsluttet "

@@ -20,6 +20,7 @@ from projektstyring.backend.database.connection import SessionLocal
 from projektstyring.backend.knowledge_service import KnowledgeService
 from projektstyring.backend.roerbot_investigation_memory import (
     prepare_investigation_memory,
+    prepare_distribution_method,
 )
 
 
@@ -27,6 +28,7 @@ def store_investigation_memory(
     investigation: dict[str, Any],
     *,
     dry_run: bool = True,
+    method_result: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Kontrollér eller gem nye relationsobservationer."""
 
@@ -34,6 +36,17 @@ def store_investigation_memory(
         raise ValueError("dry_run skal være true eller false.")
 
     prepared = prepare_investigation_memory(investigation)
+
+    if method_result is not None:
+
+        if method_result.get("project_id") != investigation.get(
+            "project_id"
+        ):
+            raise ValueError("Metoden vedrører et andet projekt.")
+
+        prepared.extend(
+            prepare_distribution_method(method_result)
+        )
 
     results = []
 
@@ -62,6 +75,8 @@ def store_investigation_memory(
                     and existing.description == item["description"]
                     and existing.definition == item["definition"]
                     and existing.verification_status != "deprecated"
+                    and existing.schema_fingerprint
+                    == source.schema_fingerprint
                 )
 
                 results.append({
@@ -89,13 +104,11 @@ def store_investigation_memory(
             entry = service.remember(
                 source_key=source_key,
                 knowledge_key=knowledge_key,
-                knowledge_type="observation",
+                knowledge_type=item["knowledge_type"],
                 description=item["description"],
                 definition=item["definition"],
-                actor="python:plan_engine",
-                reason=(
-                    "Observeret under planbaseret C5-undersøgelse"
-                ),
+                actor=item["actor"],
+                reason=item["reason"],
             )
 
             results.append({

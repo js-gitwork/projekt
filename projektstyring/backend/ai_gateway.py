@@ -10,6 +10,8 @@ Ingen agent skal kende den konkrete AI-leverandør.
 """
 
 import os
+import sys
+from time import perf_counter
 
 from openai import OpenAI
 
@@ -68,11 +70,38 @@ class AIGateway:
         Bevarer det OpenAI-kompatible svarformat.
         Understøttede options afhænger af modellen.
         """
-        return self.client.chat.completions.create(
-            model=self.model,
-            messages=messages,
-            **options,
-        )
+        if os.getenv("ROERBOT_TIMING", "0") != "1":
+            return self.client.chat.completions.create(
+                model=self.model,
+                messages=messages,
+                **options,
+            )
+
+        caller = sys._getframe(1)
+        component = caller.f_globals.get("__name__", "unknown")
+        function = caller.f_code.co_name
+
+        started = perf_counter()
+        status = "ok"
+
+        try:
+            return self.client.chat.completions.create(
+                model=self.model,
+                messages=messages,
+                **options,
+            )
+        except Exception:
+            status = "error"
+            raise
+        finally:
+            elapsed = perf_counter() - started
+
+            print(
+                f"[TIMING][AI] {component}.{function} "
+                f"| {elapsed:.3f} s | {status}",
+                file=sys.stderr,
+                flush=True,
+            )
 
 
 ai = AIGateway()

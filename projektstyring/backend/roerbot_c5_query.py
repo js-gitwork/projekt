@@ -1,11 +1,12 @@
-
 """Generel skrivebeskyttet SQL-undersøgelse af C5.
 
-Bruges foreløbig kun i udviklingsmiljøet.
-Ingen faste tabellister eller projektspecifikke forespørgsler.
+Kun til administrativ udvikling og test.
+Ingen faste C5-tabellister eller projektspecifikke forespørgsler.
 """
 
 from __future__ import annotations
+
+import re
 
 from datetime import date, datetime
 from decimal import Decimal
@@ -18,42 +19,131 @@ from projektstyring.backend.c5_sync.reader import connect
 
 
 MAX_ROWS = 200
+MAX_SQL_LENGTH = 12000
 
-BLOCKED_FUNCTIONS = {
+
+BLOCKED_WORDS = {
     "OPENROWSET",
     "OPENQUERY",
     "OPENDATASOURCE",
-    "NEXT VALUE FOR",
     "XP_CMDSHELL",
+    "OPENXML",
+    "UPDLOCK",
+    "XLOCK",
+    "TABLOCKX",
+    "TABLOCK",
+    "HOLDLOCK",
+    "ROWLOCK",
+    "PAGLOCK",
+    "NOLOCK",
+    "READPAST",
+    "READUNCOMMITTED",
+    "REPEATABLEREAD",
+    "SERIALIZABLE",
+    "READCOMMITTEDLOCK",
+    "WAITFOR",
 }
 
 
-def validate_sql(sql: str) -> str:
-    """Kontrollér SQL og returnér en begrænset T-SQL-forespørgsel."""
+ALLOWED_ANONYMOUS_FUNCTIONS = {
+    "ISNULL",
+    "IIF",
+    "CHOOSE",
+    "LEN",
+    "DATALENGTH",
+    "CHARINDEX",
+    "PATINDEX",
+    "DATEADD",
+    "DATEDIFF",
+    "DATEDIFF_BIG",
+    "DATEPART",
+    "DATENAME",
+    "DATEFROMPARTS",
+    "EOMONTH",
+    "GETDATE",
+    "GETUTCDATE",
+    "SYSDATETIME",
+    "SYSUTCDATETIME",
+    "COUNT_BIG",
+    "ISNUMERIC",
+    "ISDATE",
+    "STDEV",
+    "STDEVP",
+    "VAR",
+    "VARP",
+    "STRING_AGG",
+}
 
-    if not isinstance(sql, str) or not sql.strip():
-        raise ValueError("SQL må ikke være tom.")
 
-    if len(sql) > 12000:
-        raise ValueError("SQL-forespørgslen er for lang.")
+IDENTIFIER = re.compile(
+    r"^[A-Za-z_][A-Za-z0-9_]*$"
+)
+
+
+def _validate_tokens(sql: str) -> None:
+    """Ekstra kontrol af SQL-tokenstrukturen."""
 
     try:
-        statements = sqlglot.parse(sql, read="tsql")
-    except sqlglot.errors.ParseError as error:
-        raise ValueError(f"Ugyldig SQL: {error}") from error
+        tokens = sqlglot.tokenize(
+            sql,
+            read="tsql",
+        )
+    except Exception as error:
+        raise ValueError(
+            "SQL kunne ikke tokeniseres."
+        ) from error
 
-    if len(statements) != 1 or statements[0] is None:
-        raise ValueError("Kun én SQL-forespørgsel er tilladt.")
+    words = []
 
-    statement = statements[0]
+    for token in tokens:
+
+        token_type = token.token_type.name
+
+        if "STRING" in token_type:
+            words.append("")
+            continue
+
+        value = token.text.upper()
+
+        if value in BLOCKED_WORDS:
+            raise ValueError(
+                f"SQL-elementet {value} er ikke tilladt."
+            )
+
+        if value.startswith("#"):
+            raise ValueError(
+                "Midlertidige tabeller er ikke tilladt."
+            )
+
+        words.append(value)
+
+    for index in range(len(words) - 2):
+
+        if words[index:index + 3] == [
+            "NEXT",
+            "VALUE",
+            "FOR",
+        ]:
+            raise ValueError(
+                "SQL-sekvenser er ikke tilladt."
+            )
+
+    if "NEXT VALUE FOR" in words:
+        raise ValueError(
+            "SQL-sekvenser er ikke tilladt."
+        )
+
+
+def _validate_structure(statement: exp.Expression) -> None:
+    """Kontrollér den analyserede SQL-struktur."""
 
     if not isinstance(statement, exp.Select):
-        raise ValueError("Kun SELECT-forespørgsler er tilladt.")
-
-    if any(isinstance(node, exp.Into) for node in statement.walk()):
-        raise ValueError("SELECT INTO er ikke tilladt.")
+        raise ValueError(
+            "Kun SELECT-forespørgsler er tilladt."
+        )
 
     forbidden = (
+        exp.Into,
         exp.Insert,
         exp.Update,
         exp.Delete,
@@ -63,31 +153,197 @@ def validate_sql(sql: str) -> str:
         exp.Command,
     )
 
-    if any(isinstance(node, forbidden) for node in statement.walk()):
-        raise ValueError("SQL indeholder en forbudt operation.")
+    for node in statement.walk():
+
+        if isinstance(node, forbidden):
+            raise ValueError(
+                "SQL indeholder en forbudt operation."
+            )
+
+        node_type = type(node).__name__.lower()
+
+        if node_type in {
+            "nextvaluefor",
+            "lock",
+            "withtablehint",
+            "indextablehint",
+            "queryoption",
+        }:
+            raise ValueError(
+                f"SQL-elementet {node_type} er ikke tilladt."
+            )
+
+        if node.args.get("hints"):
+            raise ValueError(
+                "Eksplicitte tabel-hints er ikke tilladt."
+            )
+
+        if node.args.get("locks"):
+            raise ValueError(
+                "Eksplicitte låse er ikke tilladt."
+            )
+
+        if node.args.get("options"):
+            raise ValueError(
+                "Query options er ikke tilladt."
+            )
+
+        if isinstance(node, exp.Dot):
+
+            if isinstance(node.expression, exp.Func):
+                raise ValueError(
+                    "Kvalificerede funktioner er ikke tilladt."
+                )
+
+        if isinstance(node, exp.Anonymous):
+
+            name = node.name.upper()
+
+            if name not in ALLOWED_ANONYMOUS_FUNCTIONS:
+                raise ValueError(
+                    f"Ukendt funktion: {name}."
+                )
 
     for table in statement.find_all(exp.Table):
+
         if table.args.get("catalog"):
-            raise ValueError("Andre databaser er ikke tilladt.")
+            raise ValueError(
+                "Andre databaser er ikke tilladt."
+            )
 
-        database = table.args.get("db")
+        schema = table.args.get("db")
 
-        if database and database.name.lower() != "dbo":
-            raise ValueError("Kun dbo-skemaet er tilladt.")
+        if schema and schema.name.lower() != "dbo":
+            raise ValueError(
+                "Kun dbo-skemaet er tilladt."
+            )
 
-        if table.name.startswith("#"):
-            raise ValueError("Midlertidige tabeller er ikke tilladt.")
+        identifier = table.this
 
-    for function in statement.find_all(exp.Func):
-        name = function.sql_name().upper()
+        if not isinstance(identifier, exp.Identifier):
+            raise ValueError(
+                "Kun almindelige tabelreferencer er tilladt."
+            )
 
-        if name in BLOCKED_FUNCTIONS:
-            raise ValueError(f"Funktionen {name} er ikke tilladt.")
+        if identifier.args.get("temporary"):
+            raise ValueError(
+                "Midlertidige tabeller er ikke tilladt."
+            )
 
-    # SQL Server får en reel øvre resultatgrænse.
-    statement = statement.limit(MAX_ROWS)
+        if identifier.args.get("global"):
+            raise ValueError(
+                "Globale midlertidige tabeller er ikke tilladt."
+            )
 
-    return statement.sql(dialect="tsql")
+        if not IDENTIFIER.fullmatch(table.name):
+            raise ValueError(
+                "Ugyldig tabelreference."
+            )
+
+
+def _apply_row_limit(
+    statement: exp.Select,
+) -> exp.Select:
+    """Bevar mindre grænser og begræns større resultater."""
+
+    limit = statement.args.get("limit")
+
+    if limit is None:
+        return statement.limit(MAX_ROWS)
+
+    options = limit.args.get("limit_options")
+
+    if options and (
+        options.args.get("percent")
+        or options.args.get("with_ties")
+    ):
+        raise ValueError(
+            "TOP PERCENT og WITH TIES er ikke tilladt."
+        )
+
+    value = limit.args.get("expression")
+
+    if value is None:
+        value = limit.args.get("count")
+
+    if (
+        not isinstance(value, exp.Literal)
+        or not value.is_int
+    ):
+        raise ValueError(
+            "Resultatgrænsen skal være et heltal."
+        )
+
+    requested = int(value.this)
+
+    if requested < 0:
+        raise ValueError(
+            "Ugyldig resultatgrænse."
+        )
+
+    if requested <= MAX_ROWS:
+        return statement
+
+    return statement.limit(MAX_ROWS)
+
+
+def validate_sql(sql: str) -> str:
+    """Validér og begræns en skrivebeskyttet forespørgsel."""
+
+    if not isinstance(sql, str) or not sql.strip():
+        raise ValueError(
+            "SQL må ikke være tom."
+        )
+
+    if len(sql) > MAX_SQL_LENGTH:
+        raise ValueError(
+            "SQL-forespørgslen er for lang."
+        )
+
+    _validate_tokens(sql)
+
+    try:
+        statements = sqlglot.parse(
+            sql,
+            read="tsql",
+        )
+    except sqlglot.errors.ParseError as error:
+        raise ValueError(
+            f"Ugyldig SQL: {error}"
+        ) from error
+
+    if len(statements) != 1 or statements[0] is None:
+        raise ValueError(
+            "Kun én SQL-forespørgsel er tilladt."
+        )
+
+    statement = statements[0]
+
+    _validate_structure(statement)
+
+    statement = _apply_row_limit(statement)
+
+    validated = statement.sql(
+        dialect="tsql",
+        unsupported_level=sqlglot.ErrorLevel.RAISE,
+    )
+
+    # Kontrollér også SQL efter SQLGlots omskrivning.
+    _validate_tokens(validated)
+
+    final_statements = sqlglot.parse(
+        validated,
+        read="tsql",
+    )
+
+    if len(final_statements) != 1:
+        raise ValueError(
+            "Ugyldigt SQL-resultat efter omskrivning."
+        )
+
+    _validate_structure(final_statements[0])
+
+    return validated
 
 
 def normalize(value: Any) -> Any:
@@ -100,7 +356,10 @@ def normalize(value: Any) -> Any:
         return str(value)
 
     if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
+        return value.decode(
+            "utf-8",
+            errors="replace",
+        )
 
     return value
 
@@ -117,6 +376,7 @@ def query_c5(sql: str) -> dict[str, Any]:
 
         try:
             cursor.execute(validated_sql)
+
             raw_rows = cursor.fetchall()
 
             rows = [
@@ -129,10 +389,13 @@ def query_c5(sql: str) -> dict[str, Any]:
 
             return {
                 "source": "c5",
+                "executed_sql": validated_sql,
                 "rows": rows,
                 "returned_rows": len(rows),
                 "row_limit": MAX_ROWS,
-                "may_be_truncated": len(rows) == MAX_ROWS,
+                "may_be_truncated": (
+                    len(rows) == MAX_ROWS
+                ),
             }
 
         finally:

@@ -9,6 +9,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from projektstyring.backend.roerbot_c5_query import query_c5
+from projektstyring.backend.c5_sync.reader import C5_DATASET
+
 from projektstyring.backend.roerbot_c5_discovery import (
     describe_table,
     discover_columns,
@@ -55,6 +58,21 @@ def _tool(
 STRING = {"type": "string"}
 
 DISCOVERY_TOOLS = [
+    _tool(
+        "query_c5",
+        "Udfør en skrivebeskyttet T-SQL-forespørgsel mod C5. "
+        "Understøtter generelle beregninger, optællinger, "
+        "summeringer, gruppering, joins og hypotesetest. "
+        "Ingen automatisk projekt- eller firmaafgrænsning. "
+        "Afgræns selv relevante DATASET- og PROJNUMBER-felter. "
+        "Projektnumre kan indeholde mellemrum og små bogstaver. "
+        "Brug dokumenterede relationer og feltbetydninger. "
+        "Returnerer højst 200 resultatrækker. "
+        "Et SQL-resultat er teknisk evidens, ikke automatisk "
+        "verificeret forretningsviden.",
+        {"sql": STRING},
+        ["sql"],
+    ),
     _tool(
         "search_knowledge",
         "Søg målrettet i KnowledgeCatalog efter tidligere "
@@ -150,6 +168,22 @@ def execute_discovery_tool(
         raise ValueError(
             "Argumenterne skal være et objekt."
         )
+
+    if name == "query_c5":
+        if set(args) != {"sql"}:
+            raise ValueError(
+                "Ugyldige argumenter til SQL-undersøgelse."
+            )
+
+        result = query_c5(args["sql"])
+
+        result["requested_project_id"] = project_id
+        result["configured_dataset"] = C5_DATASET
+        result["automatic_project_filter"] = False
+        result["automatic_dataset_filter"] = False
+        result["business_meaning_verified"] = False
+
+        return result
 
     if name == "search_knowledge":
         return search_knowledge(
