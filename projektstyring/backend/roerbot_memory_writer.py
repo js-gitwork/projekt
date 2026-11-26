@@ -21,21 +21,30 @@ from projektstyring.backend.knowledge_service import KnowledgeService
 from projektstyring.backend.roerbot_investigation_memory import (
     prepare_investigation_memory,
     prepare_distribution_method,
+    prepare_field_binding_memory,
+    prepare_field_observation_memory,
+    prepare_business_statement_memory,
 )
-
-
 def store_investigation_memory(
     investigation: dict[str, Any],
     *,
     dry_run: bool = True,
     method_result: dict[str, Any] | None = None,
+    binding_proposals: list[dict[str, Any]] | None = None,
+    business_statement: str | None = None,
+    business_context: str | None = None,
+    business_project_id: str | None = None,
 ) -> dict[str, Any]:
-    """Kontrollér eller gem nye relationsobservationer."""
+    """Kontrollér eller gem observationer, metoder og feltbindinger."""
 
     if type(dry_run) is not bool:
         raise ValueError("dry_run skal være true eller false.")
 
     prepared = prepare_investigation_memory(investigation)
+
+    prepared.extend(
+        prepare_field_observation_memory(investigation)
+    )
 
     if method_result is not None:
 
@@ -46,6 +55,41 @@ def store_investigation_memory(
 
         prepared.extend(
             prepare_distribution_method(method_result)
+        )
+
+    if binding_proposals is not None:
+
+        from projektstyring.backend.roerbot_knowledge_search import (
+            build_knowledge_index,
+        )
+
+        knowledge_index = build_knowledge_index()
+
+        prepared.extend(
+            prepare_field_binding_memory(
+                proposals=binding_proposals,
+                investigation=investigation,
+                knowledge_index=knowledge_index,
+            )
+        )
+
+    if business_statement is not None:
+
+        if (
+            business_project_id is not None
+            and business_project_id.strip().upper()
+            != investigation["project_id"].strip().upper()
+        ):
+            raise ValueError(
+                "Brugerforklaringen vedrører et andet projekt."
+            )
+
+        prepared.extend(
+            prepare_business_statement_memory(
+                statement=business_statement,
+                context=business_context,
+                project_id=business_project_id,
+            )
         )
 
     results = []

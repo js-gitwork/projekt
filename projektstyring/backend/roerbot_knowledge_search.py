@@ -138,6 +138,8 @@ def _assess_source(
     entry,
 ) -> dict[str, Any]:
 
+    definition = entry.definition or {}
+
     if _is_documented_field_dictionary(session, entry):
 
         return {
@@ -174,6 +176,120 @@ def _assess_source(
             "note": (
                 "Teknisk verificering beviser ikke "
                 "automatisk forretningsbetydning."
+            ),
+        }
+
+    if (
+        entry.knowledge_type == "business_concept"
+        and entry.knowledge_key.startswith(
+            "business_statement:v1:"
+        )
+        and definition.get("statement_version") == 1
+        and definition.get("evidence_kind")
+        == "user_business_statement"
+        and isinstance(definition.get("statement"), str)
+        and definition["statement"].strip()
+    ):
+
+        return {
+            "classification": "user_business_statement",
+            "priority": 70,
+            "evidence_scope": definition.get("scope"),
+            "project": definition.get("project"),
+            "supports": [
+                "business_terminology",
+                "business_process",
+                "business_intent",
+                "registration_practice",
+            ],
+            "does_not_establish": [
+                "physical_field_binding",
+                "technical_relationship",
+                "universal_validity",
+                "authenticated_author",
+            ],
+            "note": (
+                "Faglig forklaring modtaget fra brugeren. "
+                "Anvendes til forståelse af faglig betydning "
+                "og virksomhedens registreringspraksis. "
+                "Beviser ikke alene en teknisk feltbinding. "
+                "Brugerens identitet er endnu ikke verificeret."
+            ),
+        }
+
+    if (
+        entry.knowledge_type == "observation"
+        and entry.knowledge_key.startswith(
+            "field_observation:v1:"
+        )
+        and definition.get("observation_version") == 1
+        and definition.get("operation")
+        == "field_comparison"
+        and definition.get("evidence_method")
+        == "compare_candidate_fields"
+    ):
+
+        return {
+            "classification": "observed_field_comparison",
+            "priority": 60,
+            "evidence_scope": definition.get("scope"),
+            "project": definition.get("project"),
+            "supports": [
+                "observed_value_equality",
+                "observed_value_difference",
+                "observed_zero_patterns",
+                "observed_missing_patterns",
+            ],
+            "does_not_establish": [
+                "semantic_field_equivalence",
+                "business_meaning",
+                "cross_project_validity",
+                "current_data_state",
+                "data_copy_direction",
+            ],
+            "note": (
+                "Historisk feltsammenligning på et konkret "
+                "projekt. Dokumenterer observerede "
+                "datamønstre, men ikke nødvendigvis "
+                "felternes faglige betydning. "
+                "Må ikke anvendes som aktuelle produktionsdata."
+            ),
+        }
+
+    if (
+        entry.knowledge_type == "field_meaning"
+        and entry.knowledge_key.startswith(
+            "field_binding:v1:"
+        )
+        and definition.get("binding_version") == 1
+    ):
+
+        return {
+            "classification": "provisional_field_binding",
+            "priority": 40,
+            "proposed_confidence": definition.get(
+                "proposed_confidence"
+            ),
+            "confidence_ceiling": definition.get(
+                "confidence_ceiling"
+            ),
+            "evidence_scope": definition.get(
+                "evidence_scope"
+            ),
+            "supports": [
+                "candidate_field_selection",
+                "investigation_guidance",
+            ],
+            "does_not_establish": [
+                "verified_business_meaning",
+                "verified_field_binding",
+                "universal_validity",
+            ],
+            "note": (
+                "Foreløbig feltbinding baseret på tidligere "
+                "undersøgelser. Skal vurderes sammen med "
+                "den oprindelige evidens og eventuelle "
+                "modstridende oplysninger."
             ),
         }
 

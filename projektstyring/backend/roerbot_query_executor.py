@@ -541,6 +541,10 @@ def execute_query_template(template: dict) -> dict:
             "Tabellen findes ikke i det dokumenterede indeks."
         )
 
+    # Teknisk rækkeidentifikator, som allerede
+    # håndteres af den eksisterende C5-reader.
+    available.setdefault("ROWNUMBER", "INT")
+
     field_types = {}
 
     for alias, column in fields.items():

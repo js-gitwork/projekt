@@ -268,3 +268,217 @@ def review_answer(
         result["complete"] = False
 
     return result
+
+def review_query_template(
+    *,
+    plan: dict[str, Any],
+    investigation: dict[str, Any],
+    template: dict[str, Any],
+) -> dict[str, Any]:
+    """Vurder en forespørgselsskabelons faglige grundlag.
+
+    Genbruger den eksisterende kvalitetskontrol.
+
+    Kontrollen udfører ikke forespørgslen,
+    ændrer ikke data og verificerer ikke ny viden.
+    """
+
+    for value in (plan, investigation, template):
+
+        if not isinstance(value, dict):
+            raise ValueError(
+                "Ugyldigt grundlag for skabelonkontrol."
+            )
+
+    project_id = plan.get("project_id")
+    question = plan.get("question")
+
+    if not isinstance(project_id, str) or not project_id.strip():
+        raise ValueError("Projektidentifikator mangler.")
+
+    if not isinstance(question, str) or not question.strip():
+        raise ValueError("Spørgsmålet mangler.")
+
+    if investigation.get("project_id") != project_id:
+        raise ValueError(
+            "Undersøgelsen vedrører et andet projekt."
+        )
+
+    if template.get("project_id") != project_id:
+        raise ValueError(
+            "Skabelonen vedrører et andet projekt."
+        )
+
+    if template.get("question") != question:
+        raise ValueError(
+            "Skabelonen vedrører et andet spørgsmål."
+        )
+
+    references = {}
+
+    def add_reference(entry):
+
+        if not isinstance(entry, dict):
+            return
+
+        key = entry.get("knowledge_key")
+        definition = entry.get("definition", {})
+
+        if not isinstance(key, str) or not key:
+            return
+
+        evidence_project = definition.get("project")
+
+        if evidence_project is not None:
+
+            if (
+                str(evidence_project).strip().upper()
+                != project_id.strip().upper()
+            ):
+                return
+
+        references[key] = entry
+
+    for fact in plan.get("facts", []):
+
+        for entry in fact.get("knowledge_references", []):
+
+            add_reference(entry)
+
+    for entry in plan.get("reusable_evidence", []):
+
+        add_reference(entry)
+
+    for entry in investigation.get(
+        "historical_evidence", []
+    ):
+
+        add_reference(entry)
+
+    facts = []
+
+    for fact in plan.get("facts", []):
+
+        facts.append({
+            "concept": fact["concept"],
+            "purpose": fact["purpose"],
+            "selected_fields": fact["selected_fields"],
+            "candidate_fields": fact["candidate_fields"],
+            "proposed_confidence": (
+                fact["proposed_confidence"]
+            ),
+            "reason": fact["reason"],
+        })
+
+    evidence = [
+        {
+            "evidence_kind": "knowledge_catalog",
+            "entries": list(references.values()),
+        },
+        {
+            "evidence_kind": "current_field_investigations",
+            "investigations": investigation.get(
+                "investigations",
+                [],
+            ),
+        },
+        {
+            "evidence_kind": "proposed_fact_bindings",
+            "facts": facts,
+            "note": (
+                "Foreslåede feltbindinger er AI-vurderinger, "
+                "ikke selvstændig evidens."
+            ),
+        },
+    ]
+
+    proposed_answer = {
+        "stage": "before_query_execution",
+        "project_id": project_id,
+        "template": template,
+        "execution_status": "not_executed",
+    }
+
+    review_question = (
+        "Vurder følgende forespørgselsskabelon inden "
+        "den udføres.\n\n"
+        "Brugerens oprindelige spørgsmål:\n"
+        + question
+        + "\n\n"
+        "Kontrollen skal vurdere, om skabelonen "
+        "vil kunne besvare spørgsmålet korrekt "
+        "med de valgte feltbindinger.\n"
+        "Kontrollér især:\n"
+        "- Sammenhæng mellem faglige begreber "
+        "og fysiske felter.\n"
+        "- Modstrid mellem feltvalg og evidens.\n"
+        "- Om dokumenterede feltbetegnelser er "
+        "fortolket korrekt.\n"
+        "- Om konkrete historiske kontrolobservationer "
+        "understøtter eller modsiger feltvalget.\n"
+        "- Om forskellige faglige begreber "
+        "er blevet sammenblandet.\n"
+        "- Om filtrering, beregning og håndtering "
+        "af manglende værdier passer til spørgsmålet.\n"
+        "- Om resultatet indeholder den identifikation, "
+        "brugeren behøver.\n\n"
+        "Forespørgslen er endnu ikke udført. "
+        "Manglende resultatrækker er derfor ikke "
+        "i sig selv en fejl på dette trin.\n"
+        "Vurder complete som faglig egnethed "
+        "til efterfølgende udførelse.\n"
+        "Vurder faglig egnethed ud fra den samlede "
+        "evidens, ikke alene verificeringsstatus.\n"
+        "Skeln mellem manglende evidens og "
+        "manglende formel verificering.\n"
+        "En veldokumenteret historisk sammenligning "
+        "kan understøtte et sandsynligt feltvalg "
+        "uden at bevise universel gyldighed.\n"
+        "Dokumenterede ledetekster beskriver felter, "
+        "men er ikke nødvendigvis en fuldstændig "
+        "beskrivelse af deres anvendelse.\n"
+        "En ledetekst må ikke automatisk tilsidesætte "
+        "konkret observeret anvendelse.\n"
+        "Sandsynlige feltbindinger kan accepteres "
+        "med passende forbehold.\n"
+        "Kræv ikke universel verificering.\n"
+        "Kræv ikke gentagelse af undersøgelser, "
+        "som allerede er gennemført.\n"
+        "Kræv ikke afklaring af en teknisk detalje, "
+        "hvis den ikke har betydning for svaret.\n"
+        "Registrer resterende usikkerhed under "
+        "limitations, ikke issues, medmindre den "
+        "medfører en konkret fejl i skabelonen.\n"
+        "Korrekte dele af skabelonen må ikke "
+        "registreres som issues.\n"
+        "Hvis en konkret feltbinding modsiges "
+        "af evidensen, skal complete være false.\n"
+        "Angiv konkrete nødvendige korrektioner "
+        "under suggested_action."
+    )
+
+    review = review_answer(
+        question=review_question,
+        answer=json.dumps(
+            proposed_answer,
+            ensure_ascii=False,
+            default=str,
+        ),
+        available_columns={},
+        completed_joins=[],
+        investigation_results=evidence,
+    )
+
+    return {
+        "project_id": project_id,
+        "question": question,
+        "review_stage": "before_query_execution",
+        "accepted_for_execution": (
+            review["complete"] is True
+            and not review["issues"]
+        ),
+        "evidence_count": len(references),
+        "review": review,
+        "technical_validation_passed": False,
+        "business_meaning_verified": False,
+    }

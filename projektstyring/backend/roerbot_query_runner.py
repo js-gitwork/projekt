@@ -633,11 +633,13 @@ def run_field_distribution(
 def investigate_binding_candidates(
     plan: dict,
 ) -> dict:
-    """Undersøg usikre feltbindinger fra en AI-genereret plan.
+    """Undersøg feltbindinger og genbrug historisk evidens.
 
-    Genbruger undersøgelsesresultater inden for samme
-    forespørgsel og foretager ingen ændringer i kataloget.
+    Historiske observationer anvendes til kildevalg,
+    aldrig som erstatning for aktuelle produktionsdata.
     """
+
+    from itertools import combinations
 
     from projektstyring.backend.roerbot_query_executor import (
         compare_candidate_fields,
@@ -652,12 +654,60 @@ def investigate_binding_candidates(
     if not isinstance(project_id, str) or not project_id.strip():
         raise ValueError("Projektidentifikator mangler.")
 
+    project_id = project_id.strip().upper()
+
     if not isinstance(facts, list):
         raise ValueError("Faktabehov mangler.")
 
     investigations = []
     skipped = []
+    historical_evidence = []
+    historical_pairs = {}
+    reused_keys = set()
     cache = {}
+
+    for entry in plan.get("reusable_evidence", []):
+
+        assessment = entry.get("source_assessment", {})
+        definition = entry.get("definition", {})
+
+        if (
+            assessment.get("classification")
+            != "observed_field_comparison"
+        ):
+            continue
+
+        if definition.get("project") != project_id:
+            continue
+
+        if definition.get("scope") != "single_project":
+            continue
+
+        if definition.get("operation") != "field_comparison":
+            continue
+
+        table = definition.get("table")
+        left = definition.get("left_field")
+        right = definition.get("right_field")
+
+        if not all(
+            isinstance(value, str) and value.strip()
+            for value in (table, left, right)
+        ):
+            continue
+
+        identity = (
+            table.upper(),
+            tuple(sorted([
+                left.upper(),
+                right.upper(),
+            ])),
+        )
+
+        historical_pairs.setdefault(
+            identity,
+            [],
+        ).append(entry)
 
     for fact in facts:
 
@@ -674,13 +724,6 @@ def investigate_binding_candidates(
             })
             continue
 
-        if confidence in ("confirmed", "supported"):
-            skipped.append({
-                "concept": concept,
-                "reason": "higher_proposed_confidence",
-            })
-            continue
-
         fields_by_table = {}
 
         for identity in selected + alternatives:
@@ -688,7 +731,8 @@ def investigate_binding_candidates(
             table, field = identity.split(".", 1)
 
             fields_by_table.setdefault(
-                table, []
+                table,
+                [],
             ).append(field)
 
         for table, fields in fields_by_table.items():
@@ -701,6 +745,74 @@ def investigate_binding_candidates(
                     "table": table,
                     "reason": "insufficient_comparable_fields",
                 })
+                continue
+
+            required_pairs = list(
+                combinations(fields, 2)
+            )
+
+            available_history = []
+            missing_pairs = []
+            conflicting_pairs = []
+
+            for pair in required_pairs:
+
+                identity = (
+                    table.upper(),
+                    tuple(pair),
+                )
+
+                history = historical_pairs.get(
+                    identity,
+                    [],
+                )
+
+                if not history:
+                    missing_pairs.append(pair)
+                    continue
+
+                # Flere forskellige historiske
+                # observationer af samme feltpar
+                # kræver fornyet vurdering.
+
+                if len(history) > 1:
+                    conflicting_pairs.append(pair)
+                    continue
+
+                available_history.extend(history)
+
+            for entry in available_history:
+
+                key = entry["knowledge_key"]
+
+                if key not in reused_keys:
+
+                    reused_keys.add(key)
+
+                    historical_evidence.append(entry)
+
+            if (
+                not missing_pairs
+                and not conflicting_pairs
+                and confidence not in (
+                    "uncertain",
+                    "unknown",
+                )
+            ):
+
+                skipped.append({
+                    "concept": concept,
+                    "table": table,
+                    "fields": fields,
+                    "reason": "historical_evidence_reused",
+                    "knowledge_keys": [
+                        entry["knowledge_key"]
+                        for entry in available_history
+                    ],
+                    "current_data_retrieved": False,
+                    "semantic_meaning_verified": False,
+                })
+
                 continue
 
             cache_key = (
@@ -725,6 +837,14 @@ def investigate_binding_candidates(
                 "alternative_fields": alternatives,
                 "proposed_confidence": confidence,
                 "reused_observation": reused,
+                "missing_historical_pairs": [
+                    list(pair)
+                    for pair in missing_pairs
+                ],
+                "conflicting_historical_pairs": [
+                    list(pair)
+                    for pair in conflicting_pairs
+                ],
                 "observation": cache[cache_key],
             })
 
@@ -733,6 +853,10 @@ def investigate_binding_candidates(
         "question": plan.get("question"),
         "investigation_count": len(investigations),
         "data_read_count": len(cache),
+        "historical_evidence_count": len(
+            historical_evidence
+        ),
+        "historical_evidence": historical_evidence,
         "investigations": investigations,
         "skipped": skipped,
         "semantic_meaning_verified": False,
