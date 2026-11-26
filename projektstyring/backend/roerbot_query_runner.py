@@ -630,3 +630,110 @@ def run_field_distribution(
 
     return result
 
+def investigate_binding_candidates(
+    plan: dict,
+) -> dict:
+    """Undersøg usikre feltbindinger fra en AI-genereret plan.
+
+    Genbruger undersøgelsesresultater inden for samme
+    forespørgsel og foretager ingen ændringer i kataloget.
+    """
+
+    from projektstyring.backend.roerbot_query_executor import (
+        compare_candidate_fields,
+    )
+
+    if not isinstance(plan, dict):
+        raise ValueError("Ugyldig feltbindingsplan.")
+
+    project_id = plan.get("project_id")
+    facts = plan.get("facts")
+
+    if not isinstance(project_id, str) or not project_id.strip():
+        raise ValueError("Projektidentifikator mangler.")
+
+    if not isinstance(facts, list):
+        raise ValueError("Faktabehov mangler.")
+
+    investigations = []
+    skipped = []
+    cache = {}
+
+    for fact in facts:
+
+        concept = fact["concept"]
+        confidence = fact["proposed_confidence"]
+
+        selected = fact["selected_fields"]
+        alternatives = fact["candidate_fields"]
+
+        if not alternatives:
+            skipped.append({
+                "concept": concept,
+                "reason": "no_alternative_candidates",
+            })
+            continue
+
+        if confidence in ("confirmed", "supported"):
+            skipped.append({
+                "concept": concept,
+                "reason": "higher_proposed_confidence",
+            })
+            continue
+
+        fields_by_table = {}
+
+        for identity in selected + alternatives:
+
+            table, field = identity.split(".", 1)
+
+            fields_by_table.setdefault(
+                table, []
+            ).append(field)
+
+        for table, fields in fields_by_table.items():
+
+            fields = sorted(set(fields))
+
+            if len(fields) < 2:
+                skipped.append({
+                    "concept": concept,
+                    "table": table,
+                    "reason": "insufficient_comparable_fields",
+                })
+                continue
+
+            cache_key = (
+                project_id,
+                table,
+                tuple(fields),
+            )
+
+            reused = cache_key in cache
+
+            if not reused:
+
+                cache[cache_key] = compare_candidate_fields(
+                    project_id=project_id,
+                    table=table,
+                    fields=fields,
+                )
+
+            investigations.append({
+                "concept": concept,
+                "selected_fields": selected,
+                "alternative_fields": alternatives,
+                "proposed_confidence": confidence,
+                "reused_observation": reused,
+                "observation": cache[cache_key],
+            })
+
+    return {
+        "project_id": project_id,
+        "question": plan.get("question"),
+        "investigation_count": len(investigations),
+        "data_read_count": len(cache),
+        "investigations": investigations,
+        "skipped": skipped,
+        "semantic_meaning_verified": False,
+    }

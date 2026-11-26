@@ -313,3 +313,96 @@ def search_knowledge(
                 "oprindelige begrænsninger."
             ),
         }
+
+def build_knowledge_index() -> dict[str, Any]:
+    """Byg et kompakt indeks over aktiv C5-viden.
+
+    Indekset er en orienteringsoversigt, ikke evidens.
+    Fuld dokumentation hentes efter valg af vidensposter.
+    """
+
+    entries = {}
+    lines = []
+    documented_count = 0
+    other_count = 0
+
+    with SessionLocal() as session:
+
+        service = KnowledgeService(session)
+        source = service.repository.get_source("c5")
+
+        if source is None:
+            raise ValueError(
+                "C5-kilden mangler i KnowledgeCatalog."
+            )
+
+        statement = select(KnowledgeEntry).where(
+            KnowledgeEntry.source_id == source.id,
+            KnowledgeEntry.schema_fingerprint
+            == source.schema_fingerprint,
+            KnowledgeEntry.verification_status != "deprecated",
+        ).order_by(
+            KnowledgeEntry.knowledge_type,
+            KnowledgeEntry.knowledge_key,
+        )
+
+        for entry in session.scalars(statement):
+
+            definition = entry.definition or {}
+            assessment = _assess_source(session, entry)
+
+            classification = assessment["classification"]
+
+            item = {
+                "knowledge_key": entry.knowledge_key,
+                "knowledge_type": entry.knowledge_type,
+                "description": entry.description,
+                "definition": definition,
+                "verification_status": entry.verification_status,
+                "source_assessment": assessment,
+            }
+
+            entries[entry.knowledge_key] = item
+
+            if classification == "documented_field_metadata":
+
+                line = "{}.{} | {} | {}".format(
+                    definition.get("table", ""),
+                    definition.get("field", ""),
+                    definition.get("label", ""),
+                    definition.get("data_type", ""),
+                )
+
+                if definition.get("enum_text"):
+                    line += " | " + definition["enum_text"]
+
+                documented_count += 1
+
+            else:
+
+                description = " ".join(
+                    entry.description.split()
+                )
+
+                line = "{} | {} | {} | {}".format(
+                    entry.knowledge_key,
+                    entry.knowledge_type,
+                    classification,
+                    description[:300],
+                )
+
+                other_count += 1
+
+            lines.append(line)
+
+    text_index = "\n".join(lines)
+
+    return {
+        "source": "c5",
+        "index_text": text_index,
+        "index_chars": len(text_index),
+        "entry_count": len(entries),
+        "documented_count": documented_count,
+        "other_count": other_count,
+        "entries": entries,
+    }
