@@ -662,6 +662,7 @@ def investigate_binding_candidates(
     investigations = []
     skipped = []
     historical_evidence = []
+    reused_bindings = []
     historical_pairs = {}
     reused_keys = set()
     cache = {}
@@ -716,6 +717,103 @@ def investigate_binding_candidates(
 
         selected = fact["selected_fields"]
         alternatives = fact["candidate_fields"]
+
+        reusable_bindings = []
+
+        for reference in fact.get(
+            "knowledge_references", []
+        ):
+
+            assessment = reference.get(
+                "source_assessment", {}
+            )
+
+            if (
+                assessment.get("classification")
+                != "reviewed_field_binding"
+            ):
+                continue
+
+            key = reference["knowledge_key"]
+
+            if key not in fact.get(
+                "explicit_knowledge_keys", []
+            ):
+                continue
+
+            validation = plan.get(
+                "binding_validations", {}
+            ).get(key, {})
+
+            if validation.get("valid") is not True:
+                continue
+
+            if (
+                validation.get("requires_review")
+                is not False
+            ):
+                continue
+
+            if (
+                validation.get(
+                    "context_integrity_verified"
+                )
+                is not True
+            ):
+                continue
+
+            definition = reference["definition"]
+
+            if definition.get("project") != project_id:
+                continue
+
+            identity = (
+                definition["table"].upper()
+                + "."
+                + definition["field"].upper()
+            )
+
+            if selected != [identity]:
+                continue
+
+            if confidence not in (
+                "confirmed",
+                "supported",
+                "likely",
+            ):
+                continue
+
+            if fact.get("rejected_fields"):
+                continue
+
+            reusable_bindings.append({
+                "concept": concept,
+                "knowledge_key": key,
+                "field": identity,
+                "confidence": "likely",
+                "project_id": project_id,
+                "validation": validation,
+            })
+
+        if len(reusable_bindings) == 1:
+
+            reused_bindings.extend(
+                reusable_bindings
+            )
+
+            skipped.append({
+                "concept": concept,
+                "reason": "reviewed_binding_reused",
+                "knowledge_key": reusable_bindings[0][
+                    "knowledge_key"
+                ],
+                "field": reusable_bindings[0]["field"],
+                "confidence": "likely",
+                "current_data_retrieved": False,
+                "semantic_meaning_verified": False,
+            })
+
+            continue
 
         if not alternatives:
             skipped.append({
@@ -857,6 +955,8 @@ def investigate_binding_candidates(
             historical_evidence
         ),
         "historical_evidence": historical_evidence,
+        "reused_binding_count": len(reused_bindings),
+        "reused_bindings": reused_bindings,
         "investigations": investigations,
         "skipped": skipped,
         "semantic_meaning_verified": False,

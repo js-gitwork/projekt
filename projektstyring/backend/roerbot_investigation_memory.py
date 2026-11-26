@@ -307,14 +307,21 @@ def prepare_field_binding_memory(
     proposals: list[dict[str, Any]],
     investigation: dict[str, Any],
     knowledge_index: dict[str, Any],
+    *,
+    binding_reviews: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Forbered AI-genererede feltbindinger til KnowledgeCatalog.
+    """Forbered fagligt vurderede feltbindinger.
 
-    Feltbindinger gemmes som foreløbig viden.
-    Observationer er ikke automatisk faglig verificering.
+    Genbruger eksisterende evidens fra KnowledgeCatalog.
+
+    Accepterede feltbindinger gemmes som foreløbig viden,
+    ikke som verificeret forretningslogik.
+
+    Funktionen foretager ingen databaseændringer.
     """
 
     import hashlib
+    import json
     import re
     import unicodedata
 
@@ -335,24 +342,37 @@ def prepare_field_binding_memory(
     if not isinstance(project_id, str) or not project_id.strip():
         raise ValueError("Projektidentifikator mangler.")
 
+    project_id = project_id.strip().upper()
+
     entries = knowledge_index.get("entries")
 
     if not isinstance(entries, dict):
         raise ValueError("Vidensindeksets poster mangler.")
+
+    # Uden en selvstændig læringsvurdering må
+    # AI-genererede feltbindinger ikke gemmes.
+
+    if binding_reviews is None:
+        return []
+
+    if not isinstance(binding_reviews, list):
+        raise ValueError("Læringsvurderinger skal være en liste.")
+
+    if len(binding_reviews) > 30:
+        raise ValueError("For mange læringsvurderinger.")
 
     available_fields = {}
 
     for key, entry in entries.items():
 
         assessment = entry.get("source_assessment", {})
+        definition = entry.get("definition", {})
 
         if (
             assessment.get("classification")
             != "documented_field_metadata"
         ):
             continue
-
-        definition = entry.get("definition", {})
 
         table = definition.get("table")
         field = definition.get("field")
@@ -364,8 +384,8 @@ def prepare_field_binding_memory(
             continue
 
         identity = (
-            table.upper(),
-            field.upper(),
+            table.strip().upper(),
+            field.strip().upper(),
         )
 
         available_fields.setdefault(
@@ -375,23 +395,49 @@ def prepare_field_binding_memory(
     prepared = []
     seen = set()
 
+    required_keys = {
+        "concept",
+        "table",
+        "field",
+        "meaning",
+        "confidence",
+        "reason",
+        "zero_is_missing",
+        "unit",
+        "scope",
+        "knowledge_keys",
+    }
+
+    def fingerprint(value):
+
+        return hashlib.sha256(
+            json.dumps(
+                value,
+                sort_keys=True,
+                ensure_ascii=False,
+            ).encode("utf-8")
+        ).hexdigest()
+
+    def applicable_to_project(definition):
+
+        evidence_project = definition.get("project")
+
+        if evidence_project is None:
+            return (
+                definition.get("scope")
+                != "single_project"
+            )
+
+        return (
+            isinstance(evidence_project, str)
+            and evidence_project.strip().upper()
+            == project_id
+        )
+
     for proposal in proposals:
 
         if not isinstance(proposal, dict):
             raise ValueError("Ugyldigt feltbindingsforslag.")
-
-        required_keys = {
-            "concept",
-            "table",
-            "field",
-            "meaning",
-            "confidence",
-            "reason",
-            "zero_is_missing",
-            "unit",
-            "scope",
-            "knowledge_keys",
-        }
 
         if set(proposal) != required_keys:
             raise ValueError(
@@ -446,9 +492,6 @@ def prepare_field_binding_memory(
                 "Ugyldigt foreslået sikkerhedsniveau."
             )
 
-        # Utilstrækkeligt underbyggede forslag
-        # gemmes ikke som genanvendelige bindinger.
-
         if confidence in ("uncertain", "unknown"):
             continue
 
@@ -472,6 +515,7 @@ def prepare_field_binding_memory(
             or len(requested_keys) > 30
             or any(
                 not isinstance(key, str)
+                or not key.strip()
                 for key in requested_keys
             )
         ):
@@ -491,140 +535,170 @@ def prepare_field_binding_memory(
             set(documentation_keys + requested_keys)
         )
 
-        observations = []
+        evidence_entries = {
+            key: entries[key]
+            for key in references
+        }
 
-        for item in investigation.get(
-            "investigations", []
+        # Vurderingen skal vedrøre præcis dette
+        # forslag, dette projekt og denne evidens.
+
+        proposal_hash = fingerprint(proposal)
+        evidence_hash = fingerprint(evidence_entries)
+
+        matching_reviews = [
+            review
+            for review in binding_reviews
+            if isinstance(review, dict)
+            and review.get("project_id") == project_id
+            and review.get("proposal_hash") == proposal_hash
+            and review.get("evidence_hash") == evidence_hash
+        ]
+
+        if len(matching_reviews) != 1:
+            continue
+
+        review = matching_reviews[0]
+
+        if review.get("decision") != "accept":
+            continue
+
+        if review.get("unsupported_claims") != []:
+            continue
+
+        review_reason = review.get("reason")
+        limitations = review.get("limitations")
+        reviewed_keys = review.get("knowledge_keys")
+
+        if (
+            not isinstance(review_reason, str)
+            or not review_reason.strip()
+            or len(review_reason) > 2000
         ):
+            continue
 
-            observation = item.get("observation", {})
+        if (
+            not isinstance(limitations, list)
+            or len(limitations) > 20
+            or any(
+                not isinstance(value, str)
+                or not value.strip()
+                or len(value) > 1000
+                for value in limitations
+            )
+        ):
+            continue
 
-            if observation.get("source") != "c5":
-                continue
+        if (
+            not isinstance(reviewed_keys, list)
+            or not reviewed_keys
+            or any(
+                not isinstance(key, str)
+                or key not in references
+                for key in reviewed_keys
+            )
+        ):
+            continue
 
-            if observation.get("project_id") != project_id:
-                continue
+        reviewed_keys = sorted(set(reviewed_keys))
 
-            if observation.get("table") != table:
-                continue
+        # Kvalitetskontrollen skal have anvendt
+        # dokumentation for det konkrete felt.
 
-            row_count = observation.get("row_count")
+        if not set(documentation_keys).intersection(
+            reviewed_keys
+        ):
+            continue
 
-            if type(row_count) is not int or row_count <= 0:
-                continue
+        historical_observation_keys = []
+        business_statement_keys = []
+        verified_evidence_keys = []
 
-            profiles = observation.get("profiles", {})
+        applicable = True
 
-            if field not in profiles:
-                continue
+        for key in reviewed_keys:
 
-            profile = profiles[field]
+            entry = entries[key]
 
-            if profile.get("row_count") != row_count:
-                continue
-
-            blank_count = profile.get(
-                "null_or_blank_count"
+            assessment = entry.get(
+                "source_assessment", {}
             )
 
-            zero_count = profile.get("zero_count")
+            definition = entry.get(
+                "definition", {}
+            )
 
-            if not all(
-                type(value) is int and value >= 0
-                for value in (
-                    blank_count,
-                    zero_count,
-                )
+            classification = assessment.get(
+                "classification"
+            )
+
+            if not applicable_to_project(definition):
+
+                applicable = False
+                break
+
+            if classification == "user_business_statement":
+
+                business_statement_keys.append(key)
+
+            elif (
+                classification
+                == "observed_field_comparison"
             ):
-                continue
 
-            if blank_count + zero_count > row_count:
-                continue
-
-            comparisons = []
-
-            for comparison in observation.get(
-                "comparisons", []
-            ):
-
-                left = comparison.get("left_field")
-                right = comparison.get("right_field")
-
-                if field not in (left, right):
-                    continue
-
-                counts = comparison.get("counts", {})
-
-                required_counts = (
-                    "equal",
-                    "different",
-                    "both_zero",
-                    "both_blank",
-                    "left_blank_only",
-                    "right_blank_only",
-                    "left_zero_only",
-                    "right_zero_only",
-                )
-
-                if not all(
-                    type(counts.get(name)) is int
-                    and counts[name] >= 0
-                    for name in required_counts
+                if (
+                    definition.get("table", "").upper()
+                    != table
                 ):
                     continue
 
-                if counts["both_zero"] > counts["equal"]:
+                observed_fields = {
+                    value.upper()
+                    for value in (
+                        definition.get("left_field"),
+                        definition.get("right_field"),
+                    )
+                    if isinstance(value, str)
+                }
+
+                if field not in observed_fields:
                     continue
 
-                observed_total = (
-                    counts["equal"]
-                    + counts["different"]
-                    + counts["both_blank"]
-                    + counts["left_blank_only"]
-                    + counts["right_blank_only"]
-                )
+                row_count = definition.get("row_count")
 
-                if observed_total != row_count:
+                if (
+                    type(row_count) is not int
+                    or row_count <= 0
+                ):
                     continue
 
-                comparisons.append({
-                    "left_field": left,
-                    "right_field": right,
-                    "equal_nonzero": (
-                        counts["equal"]
-                        - counts["both_zero"]
-                    ),
-                    "different": counts["different"],
-                    "both_zero": counts["both_zero"],
-                    "both_blank": counts["both_blank"],
-                    "left_blank_only": (
-                        counts["left_blank_only"]
-                    ),
-                    "right_blank_only": (
-                        counts["right_blank_only"]
-                    ),
-                    "left_zero_only": (
-                        counts["left_zero_only"]
-                    ),
-                    "right_zero_only": (
-                        counts["right_zero_only"]
-                    ),
-                })
+                historical_observation_keys.append(key)
 
-            observations.append({
-                "project": project_id,
-                "row_count": row_count,
-                "null_or_blank_count": blank_count,
-                "zero_count": zero_count,
-                "comparisons": comparisons,
-                "observation_scope": "single_project",
-                "consistent_snapshot_verified": False,
-            })
+            elif classification in (
+                "business_verified",
+                "technically_verified",
+            ):
 
-        # Denne første version kræver både
-        # dokumentation og en faktisk dataobservation.
+                verified_evidence_keys.append(key)
 
-        if not observations:
+        if not applicable:
+            continue
+
+        # Dokumentation for det konkrete felt er
+        # allerede kontrolleret ovenfor.
+        #
+        # Supplerende evidens kan have forskellige
+        # former. Den faglige læringskontrol vurderer,
+        # om evidensen faktisk understøtter forslaget.
+        #
+        # Der kræves ikke en bestemt kombination
+        # af evidenstyper.
+
+        if not any((
+            business_statement_keys,
+            historical_observation_keys,
+            verified_evidence_keys,
+        )):
             continue
 
         normalized_concept = unicodedata.normalize(
@@ -636,28 +710,30 @@ def prepare_field_binding_memory(
             normalized_concept.split()
         )
 
-        concept_hash = hashlib.sha256(
-            normalized_concept.encode("utf-8")
-        ).hexdigest()[:16]
-
         concept_slug = re.sub(
             r"[^a-z0-9]+",
             "_",
             normalized_concept,
-        ).strip("_")[:60]
+        ).strip("_")[:50]
 
         if not concept_slug:
             concept_slug = "concept"
 
+        # Projektet medtages i identiteten, så
+        # projektafgrænsede bindinger ikke kolliderer
+        # med bindinger fra andre projekter.
+
+        binding_hash = fingerprint({
+            "project": project_id,
+            "table": table,
+            "field": field,
+            "concept": normalized_concept,
+        })[:24]
+
         knowledge_key = (
-            "field_binding:v1:"
-            + table
-            + ":"
-            + field
-            + ":"
-            + concept_slug
-            + ":"
-            + concept_hash
+            f"field_binding:v1:"
+            f"{table}:{field}:"
+            f"{concept_slug}:{binding_hash}"
         )
 
         if len(knowledge_key) > 255:
@@ -668,14 +744,10 @@ def prepare_field_binding_memory(
 
         seen.add(knowledge_key)
 
-        # AI må foreslå høj sikkerhed, men denne
-        # funktion foretager ingen verificering.
-
-        confidence_ceiling = "likely"
-
         description = (
-            f"Foreløbig feltbinding: {concept} "
-            f"findes sandsynligvis i {table}.{field}. "
+            f"Fagligt vurderet, foreløbig feltbinding: "
+            f"{concept} findes sandsynligvis "
+            f"i {table}.{field}. "
             f"{meaning.strip()}"
         )
 
@@ -687,17 +759,41 @@ def prepare_field_binding_memory(
             "meaning": meaning.strip(),
             "unit": unit,
             "zero_is_missing": zero_is_missing,
+            "project": project_id,
+            "scope": "single_project",
             "proposed_scope": scope.strip(),
             "evidence_scope": "single_project",
             "proposed_confidence": confidence,
-            "confidence_ceiling": confidence_ceiling,
+            "confidence_ceiling": "likely",
             "reason": reason.strip(),
             "documentation_keys": documentation_keys,
-            "knowledge_references": references,
-            "observations": observations,
-            "evidence_method": (
-                "documented_field_and_observed_data"
+            "knowledge_references": reviewed_keys,
+            "evidence_input_keys": references,
+            "business_statement_keys": (
+                business_statement_keys
             ),
+            "historical_observation_keys": (
+                historical_observation_keys
+            ),
+            "verified_evidence_keys": (
+                verified_evidence_keys
+            ),
+            "evidence_method": (
+                "reviewed_catalog_evidence"
+            ),
+            "proposal_fingerprint": proposal_hash,
+            "evidence_fingerprint": evidence_hash,
+            "context_fingerprint": review.get(
+                "context_hash"
+            ),
+            "context_keys": review.get(
+                "context_keys"
+            ),
+            "learning_assessment": {
+                "decision": "accept",
+                "reason": review_reason,
+                "limitations": limitations,
+            },
             "semantic_meaning_verified": False,
             "business_meaning_verified": False,
         }
@@ -710,8 +806,8 @@ def prepare_field_binding_memory(
             "definition": definition,
             "actor": "python:binding_memory",
             "reason": (
-                "AI-genereret feltbinding understøttet "
-                "af dokumentation og dataobservationer"
+                "Fagligt vurderet feltbinding baseret "
+                "på genanvendelig katalogevidens"
             ),
             "intended_verification_status": "discovered",
             "saved": False,

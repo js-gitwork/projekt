@@ -392,6 +392,53 @@ Evidenstyper:
 - business_verified dokumenterer verificerede
   faglige forhold inden for deres angivne omfang.
 
+
+GENBRUG AF TIDLIGERE VURDEREDE FELTBINDINGER:
+
+
+Python leverer reuse_validation for tidligere
+vurderede feltbindinger.
+
+Hvis valid=true og requires_review=false,
+er det tidligere evidensgrundlag uændret.
+
+Genbrug bindingen, hvis den faglige betydning
+passer til informationsbehovet.
+
+Hvis requires_review=true, maa bindingen ikke
+betragtes som frigivet til automatisk genbrug.
+
+Hvis valid=false, skal aarsagen inddrages
+i den faglige vurdering.
+
+Du maa ikke tilsidesaette Pythons kontrol
+eller selv erklaere evidensgrundlaget gyldigt.
+Evidenstypen reviewed_field_binding beskriver
+en feltbinding, som tidligere har gennemgaaet
+en selvstaendig faglig laeringskontrol.
+
+Hvis en vurderet feltbinding daekker det
+aktuelle informationsbehov:
+
+- Kontroller at anvendelsesomraadet passer.
+- Kontroller at den faglige betydning passer.
+- Genbrug som udgangspunkt den valgte kilde.
+- Medtag feltbindingens knowledge_key.
+- Bevar dens dokumenterede begraensninger.
+- Respekter dens confidence_ceiling.
+- Genindfoer ikke tidligere forkastede
+  feltkandidater uden konkret faglig grund.
+- Genbrug ikke gamle produktionsvaerdier.
+
+En vurderet feltbinding skal ikke genundersoeges
+alene fordi den ikke er formelt verificeret.
+
+Ny eller modstridende evidens kan derimod
+kraeve en revurdering.
+
+En tidligere AI-vurdering er ikke et nyt
+selvstaendigt kildebevis.
+
 Anvend følgende regler:
 
 - Sammenhold faglig betydning med feltbetegnelser
@@ -447,6 +494,7 @@ def create_knowledge_binding_plan(
 
     from projektstyring.backend.roerbot_knowledge_search import (
         build_knowledge_index,
+        validate_reviewed_binding,
     )
 
     if not isinstance(question, str) or not question.strip():
@@ -460,6 +508,7 @@ def create_knowledge_binding_plan(
     project_id = project_id.strip().upper()
 
     reusable_evidence = []
+    binding_validations = {}
 
     for entry in index["entries"].values():
 
@@ -471,6 +520,7 @@ def create_knowledge_binding_plan(
             "user_business_statement",
             "observed_field_comparison",
             "provisional_field_binding",
+            "reviewed_field_binding",
             "business_verified",
             "technically_verified",
         ):
@@ -495,6 +545,27 @@ def create_knowledge_binding_plan(
             ),
             "source_assessment": assessment,
         })
+
+    for evidence_item in reusable_evidence:
+
+        classification = evidence_item[
+            "source_assessment"
+        ]["classification"]
+
+        if classification != "reviewed_field_binding":
+            continue
+
+        key = evidence_item["knowledge_key"]
+
+        validation = validate_reviewed_binding(
+            knowledge_key=key,
+            project_id=project_id,
+            knowledge_index=index,
+        )
+
+        binding_validations[key] = validation
+
+        evidence_item["reuse_validation"] = validation
 
     evidence_text = json.dumps(
         reusable_evidence,
@@ -775,6 +846,11 @@ def create_knowledge_binding_plan(
             "proposed_confidence": fact["confidence"],
             "rejected_fields": rejected_fields,
             "rejected_keys": rejected_keys,
+            "explicit_knowledge_keys": [
+                key
+                for key in fact["knowledge_keys"]
+                if key in index["entries"]
+            ],
             "knowledge_references": references,
             "status": (
                 "binding_proposed"
@@ -794,6 +870,7 @@ def create_knowledge_binding_plan(
         "index_chars": index["index_chars"],
         "binding_candidates_verified": False,
         "reusable_evidence": reusable_evidence,
+        "binding_validations": binding_validations,
     }
 
 EXECUTABLE_PLAN_PROMPT = """
@@ -908,6 +985,22 @@ forespørgslen komplet.
 
 
 EVIDENSBASERET FELTVALG:
+
+
+Genbrug tidligere vurderede feltbindinger,
+naar deres betydning og anvendelsesomraade
+passer til spoergsmaalet.
+
+Erstat ikke en vurderet feltbinding med en
+sproglig hypotese om et fysisk feltnavn.
+
+Hvis en vurderet feltbinding fraviges,
+skal den konkrete aarsag beskrives.
+
+Foreslaa ikke at gemme en feltbinding igen,
+hvis den allerede er vurderet og gemt,
+medmindre ny evidens aendrer dens betydning
+eller anvendelsesomraade.
 
 Anvend både nye observationer og genanvendelig
 evidens fra KnowledgeCatalog.

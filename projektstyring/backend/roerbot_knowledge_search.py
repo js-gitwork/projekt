@@ -262,6 +262,56 @@ def _assess_source(
             "field_binding:v1:"
         )
         and definition.get("binding_version") == 1
+        and definition.get("evidence_method")
+        == "reviewed_catalog_evidence"
+        and definition.get(
+            "learning_assessment", {}
+        ).get("decision") == "accept"
+        and definition.get("confidence_ceiling")
+        == "likely"
+        and definition.get("scope")
+        == "single_project"
+        and isinstance(
+            definition.get("project"), str
+        )
+        and definition.get("project").strip()
+        and definition.get("knowledge_references")
+        and definition.get("proposal_fingerprint")
+        and definition.get("evidence_fingerprint")
+    ):
+
+        return {
+            "classification": "reviewed_field_binding",
+            "priority": 75,
+            "evidence_scope": "single_project",
+            "project": definition["project"],
+            "confidence_ceiling": "likely",
+            "supports": [
+                "previously_reviewed_field_selection",
+                "provisional_business_meaning",
+                "reusable_query_planning",
+            ],
+            "does_not_establish": [
+                "verified_business_meaning",
+                "universal_validity",
+                "current_data_state",
+                "technical_write_target",
+            ],
+            "note": (
+                "Tidligere fagligt vurderet feltbinding. "
+                "Kan genbruges inden for sit "
+                "anvendelsesområde, hvis evidensgrundlaget "
+                "fortsat er gyldigt. "
+                "Bindingen er ikke formelt verificeret."
+            ),
+        }
+
+    if (
+        entry.knowledge_type == "field_meaning"
+        and entry.knowledge_key.startswith(
+            "field_binding:v1:"
+        )
+        and definition.get("binding_version") == 1
     ):
 
         return {
@@ -522,3 +572,406 @@ def build_knowledge_index() -> dict[str, Any]:
         "other_count": other_count,
         "entries": entries,
     }
+
+def validate_reviewed_binding(
+    *,
+    knowledge_key: str,
+    project_id: str,
+    knowledge_index: dict[str, Any],
+) -> dict[str, Any]:
+    """Kontroller en tidligere vurderet feltbindings evidens.
+
+    Kontrollen foretager ingen AI-kald, ingen C5-opslag
+    og ingen permanente databaseændringer.
+
+    Et gyldigt fingeraftryk dokumenterer uændret
+    evidensgrundlag, ikke verificeret faglig betydning.
+    """
+
+    import hashlib
+
+    if not isinstance(knowledge_key, str) or not knowledge_key.strip():
+        raise ValueError("Vidensnøgle mangler.")
+
+    if not isinstance(project_id, str) or not project_id.strip():
+        raise ValueError("Projektidentifikator mangler.")
+
+    project_id = project_id.strip().upper()
+
+    if not isinstance(knowledge_index, dict):
+        raise ValueError("Ugyldigt vidensindeks.")
+
+    entries = knowledge_index.get("entries")
+
+    if not isinstance(entries, dict):
+        raise ValueError("Vidensindeksets poster mangler.")
+
+    result = {
+        "knowledge_key": knowledge_key,
+        "project_id": project_id,
+        "valid": False,
+        "evidence_integrity_valid": False,
+        "context_integrity_verified": False,
+        "legacy_reconstructed": False,
+        "requires_review": True,
+        "checked_evidence_keys": [],
+        "missing_evidence_keys": [],
+        "issues": [],
+        "business_meaning_verified": False,
+    }
+
+    def fail(reason):
+
+        result["issues"].append(reason)
+
+        return result
+
+    def fingerprint(value):
+
+        return hashlib.sha256(
+            json.dumps(
+                value,
+                sort_keys=True,
+                ensure_ascii=False,
+            ).encode("utf-8")
+        ).hexdigest()
+
+    def applicable(entry):
+
+        definition = entry.get("definition", {})
+
+        evidence_project = definition.get("project")
+
+        if evidence_project is None:
+            return (
+                definition.get("scope")
+                != "single_project"
+            )
+
+        return (
+            isinstance(evidence_project, str)
+            and evidence_project.strip().upper()
+            == project_id
+        )
+
+    entry = entries.get(knowledge_key)
+
+    if entry is None:
+        return fail("binding_not_found_in_active_catalog")
+
+    assessment = entry.get("source_assessment", {})
+    definition = entry.get("definition", {})
+
+    if (
+        assessment.get("classification")
+        != "reviewed_field_binding"
+    ):
+        return fail("binding_not_previously_reviewed")
+
+    if entry.get("verification_status") != "discovered":
+        return fail("unexpected_verification_status")
+
+    if definition.get("scope") != "single_project":
+        return fail("unsupported_binding_scope")
+
+    if not applicable(entry):
+        return fail("binding_outside_project_scope")
+
+    if definition.get("confidence_ceiling") != "likely":
+        return fail("unexpected_confidence_ceiling")
+
+    table = definition.get("table")
+    field = definition.get("field")
+
+    if not all(
+        isinstance(value, str) and value.strip()
+        for value in (table, field)
+    ):
+        return fail("invalid_field_identity")
+
+    table = table.strip().upper()
+    field = field.strip().upper()
+
+    stored_fingerprint = definition.get(
+        "evidence_fingerprint"
+    )
+
+    if (
+        not isinstance(stored_fingerprint, str)
+        or not re.fullmatch(
+            r"[0-9a-f]{64}",
+            stored_fingerprint,
+        )
+    ):
+        return fail("invalid_evidence_fingerprint")
+
+    reviewed_keys = definition.get(
+        "knowledge_references"
+    )
+
+    documentation_keys = definition.get(
+        "documentation_keys"
+    )
+
+    for keys in (
+        reviewed_keys,
+        documentation_keys,
+    ):
+
+        if (
+            not isinstance(keys, list)
+            or not keys
+            or any(
+                not isinstance(key, str)
+                or not key.strip()
+                for key in keys
+            )
+        ):
+            return fail("invalid_evidence_references")
+
+    required_keys = set(
+        reviewed_keys + documentation_keys
+    )
+
+    missing_keys = sorted(
+        required_keys.difference(entries)
+    )
+
+    if missing_keys:
+
+        result["missing_evidence_keys"] = missing_keys
+
+        return fail("referenced_evidence_missing")
+
+    # Kontroller dokumentationen for det
+    # konkrete fysiske felt.
+
+    for key in documentation_keys:
+
+        documentation = entries[key]
+
+        doc_assessment = documentation.get(
+            "source_assessment", {}
+        )
+
+        doc_definition = documentation.get(
+            "definition", {}
+        )
+
+        if (
+            doc_assessment.get("classification")
+            != "documented_field_metadata"
+        ):
+            return fail("field_documentation_changed")
+
+        if (
+            str(
+                doc_definition.get("table", "")
+            ).strip().upper()
+            != table
+        ):
+            return fail("documentation_table_mismatch")
+
+        if (
+            str(
+                doc_definition.get("field", "")
+            ).strip().upper()
+            != field
+        ):
+            return fail("documentation_field_mismatch")
+
+    evidence_input_keys = definition.get(
+        "evidence_input_keys"
+    )
+
+    if evidence_input_keys is None:
+
+        # Ældre feltbindinger gemte ikke hele
+        # listen over vurderingens evidensgrundlag.
+        #
+        # Forsøg at rekonstruere grundlaget.
+        # Rekonstruktionen accepteres udelukkende,
+        # hvis det oprindelige SHA-256-fingeraftryk
+        # kan genskabes præcist.
+
+        reconstructed_keys = set(required_keys)
+
+        for key, candidate in entries.items():
+
+            if not applicable(candidate):
+                continue
+
+            classification = candidate.get(
+                "source_assessment", {}
+            ).get("classification")
+
+            candidate_definition = candidate.get(
+                "definition", {}
+            )
+
+            if classification == "user_business_statement":
+
+                reconstructed_keys.add(key)
+
+            elif (
+                classification
+                == "observed_field_comparison"
+            ):
+
+                if (
+                    str(
+                        candidate_definition.get(
+                            "table", ""
+                        )
+                    ).strip().upper()
+                    == table
+                ):
+                    reconstructed_keys.add(key)
+
+        evidence_input_keys = sorted(
+            reconstructed_keys
+        )
+
+        result["legacy_reconstructed"] = True
+
+    if (
+        not isinstance(evidence_input_keys, list)
+        or not evidence_input_keys
+        or any(
+            not isinstance(key, str)
+            or not key.strip()
+            for key in evidence_input_keys
+        )
+    ):
+        return fail("invalid_evidence_input_keys")
+
+    input_keys = set(evidence_input_keys)
+
+    if not required_keys.issubset(input_keys):
+        return fail("incomplete_evidence_input_keys")
+
+    if knowledge_key in input_keys:
+        return fail("self_referencing_binding")
+
+    missing_keys = sorted(
+        input_keys.difference(entries)
+    )
+
+    if missing_keys:
+
+        result["missing_evidence_keys"] = missing_keys
+
+        return fail("original_evidence_missing")
+
+    evidence_entries = {}
+
+    for key in sorted(input_keys):
+
+        candidate = entries[key]
+
+        if not applicable(candidate):
+            return fail("evidence_outside_project_scope")
+
+        evidence_entries[key] = candidate
+
+    result["checked_evidence_keys"] = sorted(
+        evidence_entries
+    )
+
+    calculated_fingerprint = fingerprint(
+        evidence_entries
+    )
+
+    if calculated_fingerprint != stored_fingerprint:
+        return fail("evidence_fingerprint_mismatch")
+
+    result["evidence_integrity_valid"] = True
+    result["valid"] = True
+
+    stored_context_hash = definition.get(
+        "context_fingerprint"
+    )
+
+    stored_context_keys = definition.get(
+        "context_keys"
+    )
+
+    if (
+        not isinstance(stored_context_hash, str)
+        or not re.fullmatch(
+            r"[0-9a-f]{64}",
+            stored_context_hash,
+        )
+        or not isinstance(stored_context_keys, list)
+    ):
+
+        result["issues"].append(
+            "context_baseline_missing"
+        )
+
+        return result
+
+    context_entries = []
+
+    for candidate in entries.values():
+
+        if not applicable(candidate):
+            continue
+
+        classification = candidate.get(
+            "source_assessment", {}
+        ).get("classification")
+
+        if classification in (
+            "user_business_statement",
+            "observed_field_comparison",
+            "documented_field_metadata",
+            "business_verified",
+            "technically_verified",
+        ):
+
+            context_entries.append(candidate)
+
+    context_entries.sort(
+        key=lambda item: item["knowledge_key"]
+    )
+
+    current_context_keys = [
+        item["knowledge_key"]
+        for item in context_entries
+    ]
+
+    result["new_context_keys"] = sorted(
+        set(current_context_keys)
+        - set(stored_context_keys)
+    )
+
+    result["removed_context_keys"] = sorted(
+        set(stored_context_keys)
+        - set(current_context_keys)
+    )
+
+    current_context_hash = fingerprint(
+        context_entries
+    )
+
+    if current_context_hash != stored_context_hash:
+
+        result["issues"].append(
+            "context_fingerprint_changed"
+        )
+
+        return result
+
+    if current_context_keys != stored_context_keys:
+
+        result["issues"].append(
+            "context_keys_changed"
+        )
+
+        return result
+
+    result["context_integrity_verified"] = True
+    result["requires_review"] = False
+
+    return result
