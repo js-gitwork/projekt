@@ -263,21 +263,50 @@ En produktionsregistrering er ikke et forslag.
 
 ---
 
-# 13. Datakilder
+# 13. Datakilder og integrationer
 
-Gældende data gemmes i databasen.
+Projektstyring anvender flere datakilder med
+dokumenteret dataejerskab.
 
-Eksterne systemer som C5 er kilder til import og opdateringer.
+ERP-systemet er autoritativt for de oplysninger,
+som ERP-systemet ejer.
 
-CSV er et transportformat.
+PostgreSQL er autoritativt for Projektstyrings egne
+planer, scenarier, beslutninger og historik.
 
-CSV er ikke Projektstyrings database.
+Eksterne oplysninger kan undersøges direkte gennem
+godkendte, rettighedsstyrede read-only adaptere.
 
-Importer skal omsætte eksterne data til Projektstyrings generiske
-domænemodel.
+Direkte undersøgelse af eksterne data er ikke det samme
+som import til Projektstyrings domænemodel.
 
-Efter import arbejder resten af systemet mod databasen og repositories,
-ikke mod det specifikke C5-format.
+Import, synkronisering og caching kan anvendes, når
+der findes et konkret og dokumenteret behov.
+
+En sådan integration skal angive:
+- kilde og dataejer
+- formål med kopiering eller synkronisering
+- hvilke felter der overføres
+- hvordan ændringer og afvigelser behandles
+- hvordan aktualitet og fejl håndteres
+- om data er autoritative eller afledte
+
+Importerede data må ikke lydløst overskrive
+gældende projektdata.
+
+Planmotoren anvender de autoritative domæneservices
+og må ikke basere beslutninger på vilkårlige AI-opslag.
+
+Et fremtidigt ERP-skift skal kunne håndteres ved at
+udskifte kildeadgangen og verificere feltmappingen,
+uden at omskrive virksomhedens domænelogik.
+
+Eksisterende C5-import og synkronisering skal
+afhængighedsanalyseres og enten begrundes,
+migreres eller fjernes.
+
+Legacy-integrationer må ikke bevares alene af
+hensyn til bagudkompatibilitet.
 
 ---
 

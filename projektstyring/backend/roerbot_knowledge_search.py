@@ -140,6 +140,33 @@ def _assess_source(
 
     definition = entry.definition or {}
 
+    if (
+        entry.knowledge_type == "calculation_method"
+        and entry.knowledge_key.startswith(
+            "analysis_method:v1:"
+        )
+    ):
+
+        return {
+            "classification": "stored_analysis_method",
+            "priority": 0,
+            "evidence_scope": definition.get("scope"),
+            "project": definition.get("project"),
+            "supports": [
+                "reusable_analysis_execution",
+            ],
+            "does_not_establish": [
+                "verified_business_meaning",
+                "physical_field_binding",
+                "universal_validity",
+                "current_data_state",
+            ],
+            "note": (
+                "Genanvendelig analysemetode. "
+                "Er ikke selvstaendig faglig evidens."
+            ),
+        }
+
     if _is_documented_field_dictionary(session, entry):
 
         return {
@@ -214,6 +241,52 @@ def _assess_source(
                 "og virksomhedens registreringspraksis. "
                 "Beviser ikke alene en teknisk feltbinding. "
                 "Brugerens identitet er endnu ikke verificeret."
+            ),
+        }
+
+    if (
+        entry.knowledge_type == "observation"
+        and entry.knowledge_key.startswith(
+            "implementation_evidence:v1:"
+        )
+        and definition.get("implementation_version") == 1
+        and definition.get("evidence_kind")
+        == "implementation_evidence"
+        and definition.get("scope") == "single_project"
+        and isinstance(definition.get("project"), str)
+        and definition["project"].strip()
+        and isinstance(definition.get("table"), str)
+        and definition["table"].strip()
+        and isinstance(definition.get("field"), str)
+        and definition["field"].strip()
+        and isinstance(definition.get("meaning"), str)
+        and definition["meaning"].strip()
+        and isinstance(definition.get("source_files"), list)
+        and definition["source_files"]
+        and isinstance(definition.get("limitations"), list)
+        and definition["limitations"]
+    ):
+
+        return {
+            "classification": "implementation_evidence",
+            "priority": 65,
+            "evidence_scope": definition.get("scope"),
+            "project": definition.get("project"),
+            "supports": [
+                "existing_application_field_usage",
+                "candidate_business_meaning",
+                "implemented_registration_interpretation",
+            ],
+            "does_not_establish": [
+                "verified_business_meaning",
+                "universal_validity",
+                "current_data_state",
+                "authenticated_source_provenance",
+            ],
+            "note": (
+                "Evidens om eksisterende domænekode. "
+                "Beskriver implementeret feltanvendelse, "
+                "men beviser ikke alene faglig korrekthed."
             ),
         }
 
@@ -888,6 +961,73 @@ def validate_reviewed_binding(
     result["evidence_integrity_valid"] = True
     result["valid"] = True
 
+    # Nye bindinger anvender den gemte evidensforespoergsel.
+    # Den direkte evidenskontrol ovenfor er stadig obligatorisk.
+
+    if (
+        "evidence_query" in definition
+        or "evidence_query_fingerprint" in definition
+    ):
+
+        from projektstyring.backend.roerbot_evidence_query import (
+            create_evidence_query,
+            validate_evidence_query_snapshot,
+        )
+
+        try:
+
+            query = create_evidence_query(
+                project_id=project_id,
+                concepts=[definition["concept"]],
+                fields=[f"{table}.{field}"],
+                required_keys=sorted(input_keys),
+                excluded_keys=[knowledge_key],
+            )
+
+            if definition.get("evidence_query") != query:
+
+                return fail(
+                    "stored_evidence_query_mismatch"
+                )
+
+            snapshot = validate_evidence_query_snapshot(
+                query=query,
+                expected_fingerprint=definition.get(
+                    "evidence_query_fingerprint"
+                ),
+                knowledge_index=knowledge_index,
+            )
+
+        except (ValueError, KeyError, TypeError):
+
+            return fail(
+                "invalid_stored_evidence_query"
+            )
+
+        result["context_mode"] = (
+            "targeted_evidence_query"
+        )
+
+        result["evidence_query_validation"] = (
+            snapshot
+        )
+
+        result["issues"].extend(
+            snapshot["issues"]
+        )
+
+        result["context_integrity_verified"] = (
+            snapshot["valid"]
+        )
+
+        result["requires_review"] = (
+            not snapshot["valid"]
+        )
+
+        return result
+
+    result["context_mode"] = "legacy_full_context"
+
     stored_context_hash = definition.get(
         "context_fingerprint"
     )
@@ -925,6 +1065,7 @@ def validate_reviewed_binding(
         if classification in (
             "user_business_statement",
             "observed_field_comparison",
+            "implementation_evidence",
             "documented_field_metadata",
             "business_verified",
             "technically_verified",

@@ -961,3 +961,469 @@ def investigate_binding_candidates(
         "skipped": skipped,
         "semantic_meaning_verified": False,
     }
+
+def prepare_analysis_dataset_schema(
+    plan: dict[str, Any],
+    investigation: dict[str, Any],
+) -> dict[str, Any]:
+    """Omsæt valgte feltbindinger til en analysegrænseflade.
+
+    Ansvar:
+        Beskrive de valgte C5-tabeller og felter for
+        AnalysisPlanner uden at udlevere produktionsdata.
+
+    Sikkerhed:
+        Feltnavne og datatyper hentes fra eksisterende
+        dokumenteret metadata.
+
+    Begrænsning:
+        Uafklarede kandidatvalg accepteres ikke.
+        Ingen automatisk godkendelse af feltbetydning.
+        Ingen databaseudtræk eller permanent læring.
+    """
+
+    from projektstyring.backend.roerbot_knowledge_search import (
+        build_knowledge_index,
+        validate_reviewed_binding,
+    )
+
+    project_id = plan["project_id"]
+
+    if investigation["project_id"] != project_id:
+        raise ValueError(
+            "Undersøgelsen vedrører et andet projekt."
+        )
+
+    index = build_knowledge_index()
+
+    documented = {}
+
+    for entry in index["entries"].values():
+
+        if (
+            entry["source_assessment"]["classification"]
+            != "documented_field_metadata"
+        ):
+            continue
+
+        definition = entry["definition"]
+
+        table = definition.get("table")
+        field = definition.get("field")
+
+        if not table or not field:
+            continue
+
+        identity = (
+            table.upper()
+            + "."
+            + field.upper()
+        )
+
+        documented.setdefault(
+            identity,
+            [],
+        ).append(entry)
+
+    reused = {
+        item["field"]: item
+        for item in investigation.get(
+            "reused_bindings", []
+        )
+    }
+
+    schema = {}
+    evidence = []
+    # Faglige forbehold er ikke nødvendigvis
+    # hindringer for den aktuelle analyse.
+    caveats = list(
+        plan.get("unresolved", [])
+    )
+
+    # Kun konkrete problemer med datagrundlaget
+    # skal standse programgenereringen her.
+    unresolved = []
+
+    for fact in plan["facts"]:
+
+        selected = fact["selected_fields"]
+        alternatives = fact["candidate_fields"]
+
+        if not selected:
+
+            unresolved.append(
+                "Intet felt valgt for: "
+                + fact["concept"]
+            )
+
+            continue
+
+        if (
+            fact["proposed_confidence"]
+            in ("uncertain", "unknown")
+            or fact.get("rejected_fields")
+            or fact.get("rejected_keys")
+        ):
+
+            unresolved.append(
+                "Uafklaret feltvalg for: "
+                + fact["concept"]
+            )
+
+            continue
+
+        if alternatives and not (
+            len(selected) == 1
+            and selected[0] in reused
+        ):
+
+            unresolved.append(
+                "Alternative feltbindinger kræver "
+                "yderligere vurdering: "
+                + fact["concept"]
+            )
+
+            continue
+
+        for identity in selected:
+
+            entries = documented.get(
+                identity, []
+            )
+
+            if len(entries) != 1:
+
+                unresolved.append(
+                    "Entydig feltdokumentation mangler: "
+                    + identity
+                )
+
+                continue
+
+            document = entries[0]
+            definition = document["definition"]
+
+            table, field = identity.split(".", 1)
+
+            data_type = definition.get(
+                "data_type"
+            )
+
+            if data_type == "REAL":
+                analysis_type = (
+                    "decimal_string_or_null"
+                )
+
+            elif data_type in ("INT", "ENUM"):
+                analysis_type = "integer_or_null"
+
+            else:
+                analysis_type = "string_or_null"
+
+            field_schema = (
+                schema
+                .setdefault(table, {})
+                .setdefault(
+                    field,
+                    {
+                        "type": analysis_type,
+                        "c5_data_type": data_type,
+                        "documentation": (
+                            document["description"]
+                        ),
+                        "documentation_key": (
+                            document["knowledge_key"]
+                        ),
+                        "proposed_meanings": [],
+                        "business_meaning_verified": (
+                            False
+                        ),
+                    },
+                )
+            )
+
+            field_schema[
+                "proposed_meanings"
+            ].append({
+                "concept": fact["concept"],
+                "purpose": fact["purpose"],
+                "reason": fact["reason"],
+                "confidence": (
+                    fact["proposed_confidence"]
+                ),
+            })
+
+            if definition.get("enum_text"):
+
+                field_schema["enum_text"] = (
+                    definition["enum_text"]
+                )
+
+            if identity in reused:
+
+                key = reused[identity][
+                    "knowledge_key"
+                ]
+
+                validation = (
+                    validate_reviewed_binding(
+                        knowledge_key=key,
+                        project_id=project_id,
+                        knowledge_index=index,
+                    )
+                )
+
+                if (
+                    not validation["valid"]
+                    or validation["requires_review"]
+                ):
+
+                    unresolved.append(
+                        "Tidligere læring kræver "
+                        "revurdering: " + key
+                    )
+
+                    continue
+
+                binding = index["entries"][key][
+                    "definition"
+                ]
+
+                field_schema["reviewed_meaning"] = (
+                    binding["meaning"]
+                )
+
+                field_schema[
+                    "confidence_ceiling"
+                ] = "likely"
+
+                field_schema["unit"] = (
+                    binding.get("unit")
+                )
+
+                field_schema["zero_is_missing"] = (
+                    binding.get("zero_is_missing")
+                )
+
+                evidence.append({
+                    "knowledge_key": key,
+                    "field": identity,
+                    "meaning": binding["meaning"],
+                    "scope": binding["scope"],
+                    "project": binding["project"],
+                    "confidence_ceiling": "likely",
+                    "evidence_integrity_valid": True,
+                    "context_integrity_verified": True,
+                    "business_meaning_verified": False,
+                })
+
+    # Den tekniske rækkeidentifikator følger
+    # altid med et datasæt fra C5.
+
+    for fields in schema.values():
+
+        fields.setdefault(
+            "ROWNUMBER",
+            {
+                "type": "string",
+                "meaning": (
+                    "Teknisk identifikator for "
+                    "den enkelte C5-tabelrække."
+                ),
+                "unique_within_dataset": True,
+                "business_installation_number": False,
+            },
+        )
+
+    return {
+        "project_id": project_id,
+        "dataset_schema": schema,
+        "evidence": evidence,
+        "caveats": list(
+            dict.fromkeys(caveats)
+        ),
+        "unresolved": list(
+            dict.fromkeys(unresolved)
+        ),
+        "business_meaning_verified": False,
+    }
+
+
+def plan_general_analysis(
+    question: str,
+    *,
+    project_id: str,
+) -> dict[str, Any]:
+    """Planlæg en generel analyse af C5-projektdata.
+
+    Genbruger eksisterende feltplanlægning,
+    evidensundersøgelse og AnalysisPlanner.
+
+    Foretager ikke det afsluttende produktionsudtræk
+    og eksekverer ikke AI-genereret kode.
+
+    Ingen skjult fallback til legacy.
+    """
+
+    from projektstyring.backend.roerbot_query_planner import (
+        create_knowledge_binding_plan,
+    )
+
+    from projektstyring.backend.roerbot_analysis_planner import (
+        create_analysis_program,
+    )
+
+    started = perf_counter()
+    timings = {}
+
+    def measure(
+        stage,
+        function,
+        *args,
+        **kwargs,
+    ):
+
+        stage_started = perf_counter()
+
+        try:
+            return function(*args, **kwargs)
+
+        finally:
+            timings[stage] = round(
+                perf_counter() - stage_started,
+                6,
+            )
+
+    if (
+        not isinstance(project_id, str)
+        or not project_id.strip()
+    ):
+        raise ValueError(
+            "Projektidentifikator mangler."
+        )
+
+    project_id = project_id.strip().upper()
+
+    plan = measure(
+        "knowledge_binding_plan",
+        create_knowledge_binding_plan,
+        question,
+        project_id=project_id,
+        include_result_contract=True,
+    )
+
+    investigation = measure(
+        "binding_investigation",
+        investigate_binding_candidates,
+        plan,
+    )
+
+    prepared = measure(
+        "dataset_schema",
+        prepare_analysis_dataset_schema,
+        plan,
+        investigation,
+    )
+
+    result = {
+        "project_id": project_id,
+        "question": question,
+        "dataset_schema": prepared[
+            "dataset_schema"
+        ],
+        "evidence": prepared["evidence"] + [
+            {
+                "classification": "planning_caveat",
+                "description": caveat,
+                "business_meaning_verified": False,
+            }
+            for caveat in prepared["caveats"]
+        ],
+        "caveats": prepared["caveats"],
+        "result_contract": plan["result_contract"],
+        "result_contract_fingerprint": (
+            plan["result_contract_fingerprint"]
+        ),
+        "binding_plan": plan,
+        "binding_investigation": investigation,
+        "unresolved": prepared["unresolved"],
+        "analysis_program": None,
+        "timings": timings,
+        "business_meaning_verified": False,
+        "production_security_approved": False,
+    }
+
+    if (
+        prepared["unresolved"]
+        or not prepared["dataset_schema"]
+    ):
+
+        result["status"] = (
+            "needs_more_evidence"
+        )
+
+        timings["total"] = round(
+            perf_counter() - started,
+            6,
+        )
+
+        return result
+
+    program = measure(
+        "analysis_program_generation",
+        create_analysis_program,
+        question,
+        result_contract=plan["result_contract"],
+        dataset_schema=prepared[
+            "dataset_schema"
+        ],
+        evidence=result["evidence"],
+    )
+
+    if (
+        program.get("result_contract_fingerprint")
+        != plan["result_contract_fingerprint"]
+        or program.get("result_contract")
+        != plan["result_contract"]
+    ):
+
+        raise ValueError(
+            "Analyseprogrammets resultatkontrakt "
+            "svarer ikke til kildeplanen."
+        )
+
+    result["analysis_program"] = program
+
+    result["unresolved"] = [
+        *result["unresolved"],
+        *program["unresolved"],
+    ]
+
+    if (
+        program["status"] == "ready"
+        and not result["unresolved"]
+        and program.get("technical_validation_passed") is True
+    ):
+
+        result["status"] = (
+            "analysis_program_ready"
+        )
+
+    elif program["status"] == "ready":
+
+        result["status"] = (
+            "analysis_program_blocked"
+        )
+
+    else:
+
+        result["status"] = (
+            "insufficient_data"
+        )
+
+    timings["total"] = round(
+        perf_counter() - started,
+        6,
+    )
+
+    return result

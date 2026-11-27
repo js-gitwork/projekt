@@ -325,6 +325,11 @@ def prepare_field_binding_memory(
     import re
     import unicodedata
 
+    from projektstyring.backend.roerbot_evidence_query import (
+        create_binding_evidence_query,
+        validate_evidence_query_snapshot,
+    )
+
     if not isinstance(proposals, list):
         raise ValueError("Feltbindingsforslag skal være en liste.")
 
@@ -560,6 +565,9 @@ def prepare_field_binding_memory(
 
         review = matching_reviews[0]
 
+        if review.get("test_only"):
+            continue
+
         if review.get("decision") != "accept":
             continue
 
@@ -612,6 +620,7 @@ def prepare_field_binding_memory(
 
         historical_observation_keys = []
         business_statement_keys = []
+        implementation_evidence_keys = []
         verified_evidence_keys = []
 
         applicable = True
@@ -674,6 +683,23 @@ def prepare_field_binding_memory(
 
                 historical_observation_keys.append(key)
 
+            elif classification == "implementation_evidence":
+
+                evidence_table = definition.get(
+                    "table", ""
+                ).upper()
+
+                evidence_field = definition.get(
+                    "field", ""
+                ).upper()
+
+                if (
+                    evidence_table == table
+                    and evidence_field == field
+                ):
+
+                    implementation_evidence_keys.append(key)
+
             elif classification in (
                 "business_verified",
                 "technically_verified",
@@ -697,6 +723,7 @@ def prepare_field_binding_memory(
         if not any((
             business_statement_keys,
             historical_observation_keys,
+            implementation_evidence_keys,
             verified_evidence_keys,
         )):
             continue
@@ -735,6 +762,52 @@ def prepare_field_binding_memory(
             f"{table}:{field}:"
             f"{concept_slug}:{binding_hash}"
         )
+
+        # Rekonstruer forespoergslen uafhaengigt af AI.
+
+        expected_query = create_binding_evidence_query(
+            project_id=project_id,
+            proposal=proposal,
+            required_keys=references,
+        )
+
+        if expected_query["excluded_keys"] != [knowledge_key]:
+            raise RuntimeError(
+                "Feltbindingens identitet er inkonsistent."
+            )
+
+        if review.get("evidence_query") != expected_query:
+            continue
+
+        expected_fingerprint = review.get(
+            "evidence_query_fingerprint"
+        )
+
+        if review.get("context_hash") != expected_fingerprint:
+            continue
+
+        try:
+
+            snapshot = validate_evidence_query_snapshot(
+                query=expected_query,
+                expected_fingerprint=expected_fingerprint,
+                knowledge_index=knowledge_index,
+            )
+
+        except (ValueError, KeyError, TypeError):
+            continue
+
+        if not snapshot["valid"]:
+            continue
+
+        if review.get("context_keys") != snapshot["evidence_keys"]:
+            continue
+
+        if knowledge_key in snapshot["evidence_keys"]:
+            continue
+
+        if knowledge_key in snapshot["guidance_keys"]:
+            continue
 
         if len(knowledge_key) > 255:
             raise ValueError("Vidensnøglen er for lang.")
@@ -775,6 +848,9 @@ def prepare_field_binding_memory(
             "historical_observation_keys": (
                 historical_observation_keys
             ),
+            "implementation_evidence_keys": (
+                implementation_evidence_keys
+            ),
             "verified_evidence_keys": (
                 verified_evidence_keys
             ),
@@ -783,6 +859,8 @@ def prepare_field_binding_memory(
             ),
             "proposal_fingerprint": proposal_hash,
             "evidence_fingerprint": evidence_hash,
+            "evidence_query": expected_query,
+            "evidence_query_fingerprint": expected_fingerprint,
             "context_fingerprint": review.get(
                 "context_hash"
             ),

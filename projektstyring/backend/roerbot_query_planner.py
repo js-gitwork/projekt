@@ -297,6 +297,27 @@ Regler:
 - Hent ikke data.
 - Returnér kun gyldigt JSON.
 
+TEKNISKE FORUDSAETNINGER:
+
+- Den eksisterende C5-projektlaeser afgraenser
+  automatisk data til det aktuelle projekt.
+- Projektnummeret skal derfor ikke behandles som
+  et selvstaendigt faktabehov, medmindre det skal
+  fremgaa af resultatet eller anvendes til en
+  faglig sammenligning.
+- Den tekniske raekkeidentifikator ROWNUMBER
+  medfoelger automatisk ved dataindlaesning.
+- En teknisk raekkeidentifikator erstatter ikke
+  brugerens faglige identifikationsnummer.
+- Et fagligt identifikationsfelt skal findes
+  blandt relevante dokumenterede felter og
+  tidligere laert feltviden.
+- Faglige forbehold uden betydning for det
+  aktuelle spoergsmaal skal ikke blokere analysen.
+- En tidligere vurderet feltbinding maa ikke
+  omtales som verificeret, naar dens
+  verificeringsstatus er discovered.
+
 REGLER FOR VALG AF DATAKILDER:
 
 - Vælg den mindst omfattende datakilde, som kan
@@ -383,6 +404,12 @@ Evidenstyper:
 
 - observed_field_comparison beskriver faktisk
   observerede datamønstre på et konkret projekt.
+
+- implementation_evidence beskriver hvordan eksisterende
+  domaenekode anvender et konkret fysisk felt.
+  Evidensen kan understoette et feltvalg, men beviser
+  ikke alene faglig korrekthed eller universel gyldighed.
+  Respekter det dokumenterede anvendelsesomraade.
 
 - provisional_field_binding beskriver en tidligere
   foreslået, men ikke verificeret feltbinding.
@@ -485,10 +512,14 @@ kontrolleres mod det faktiske evidensgrundlag.
 """.strip()
 
 
+RESULT_CONTRACT_INSTRUCTIONS = '\n\nRESULTATKONTRAKT:\n\nTilfoej result_contract til det tidligere beskrevne\nJSON-objekt. Bevar alle oevrige felter.\n\nKontrakten beskriver det resultat, brugeren efterspoerger.\nDen maa ikke indeholde konkrete produktionsvaerdier.\n\nFormat:\n\n{\n    "version": 1,\n    "kind": "records",\n    "description": "Resultatets faglige betydning",\n    "fields": [\n        {\n            "name": "identifier",\n            "description": "Faglig identifikation",\n            "type": "string",\n            "nullable": false,\n            "unit": null\n        }\n    ],\n    "identity_fields": ["identifier"],\n    "group_by": [],\n    "ordering": {\n        "mode": "unordered",\n        "keys": []\n    }\n}\n\nRegler:\n\n- kind: scalar, record, records eller grouped.\n- scalar er en enkelt vaerdi og kraever praecis et felt.\n- record er et objekt med navngivne felter.\n- records er en liste af objekter.\n- grouped er en liste af objekter med unikke grupper.\n- Feltnavne skal vaere entydige ASCII-identifikatorer.\n- Feltnavne beskriver faglige resultater, ikke noedvendigvis\n  de fysiske C5-feltnavne.\n- Tilladte datatyper: string, integer, decimal, boolean.\n- Decimalvaerdier repraesenteres som tekst uden afrunding.\n- Identifikationsnumre skal bevares som tekst.\n- nullable skal vaere true eller false.\n- unit er en maaleenhed eller null.\n- identity_fields refererer til eksisterende resultatfelter.\n- Identifikationsfelter er ikke automatisk unikke.\n- group_by skal vaere tom, medmindre kind er grouped.\n- grouped kraever mindst et grupperingsfelt.\n- ordering.mode: preserve, unordered eller sorted.\n- scalar og record kraever preserve og tomme keys.\n- unordered anvendes, naar raekkefoelgen er uden betydning.\n- sorted kraever mindst en sorteringsnoegle.\n- Sorteringsnoegler har format:\n  {"field": "feltnavn", "direction": "asc"}\n- direction kan vaere asc eller desc.\n- preserve og unordered kraever tomme keys.\n- Null sorteres sidst.\n- Medtag alle efterspurgte resultatvaerdier.\n- Bevar relevante faglige og tekniske identifikationer,\n  naar resultatet vedroerer konkrete kilderegistreringer.\n- Opfind ikke faglige regler.\n- Kontrakten skal beskrive resultatet, ikke programkoden.\n- Uafklarede faglige krav skal fortsat fremgaa af unresolved.\n\n'
+
+
 def create_knowledge_binding_plan(
     question: str,
     *,
     project_id: str,
+    include_result_contract: bool = False,
 ) -> dict:
     """Dan en faktaplan med kendte kildekandidater."""
 
@@ -519,6 +550,7 @@ def create_knowledge_binding_plan(
         if classification not in (
             "user_business_statement",
             "observed_field_comparison",
+            "implementation_evidence",
             "provisional_field_binding",
             "reviewed_field_binding",
             "business_verified",
@@ -567,8 +599,64 @@ def create_knowledge_binding_plan(
 
         evidence_item["reuse_validation"] = validation
 
+    # Kompakt AI-repraesentation af evidens.
+    # Det komplette evidensgrundlag bevares lokalt
+    # til integritetskontrol og videre behandling.
+
+    compact_evidence = []
+
+    for item in reusable_evidence:
+
+        compact = dict(item)
+
+        classification = item[
+            "source_assessment"
+        ]["classification"]
+
+        if classification == "reviewed_field_binding":
+
+            definition = dict(
+                item["definition"]
+            )
+
+            definition.pop("context_keys", None)
+            definition.pop("context_fingerprint", None)
+            definition.pop("proposal_fingerprint", None)
+            definition.pop("evidence_fingerprint", None)
+
+            compact["definition"] = definition
+
+            validation = item.get(
+                "reuse_validation", {}
+            )
+
+            compact["reuse_validation"] = {
+                name: validation.get(name)
+                for name in (
+                    "valid",
+                    "requires_review",
+                    "evidence_integrity_valid",
+                    "context_integrity_verified",
+                    "issues",
+                    "business_meaning_verified",
+                )
+            }
+
+        compact_evidence.append(compact)
+
+    system_prompt = KNOWLEDGE_BINDING_PROMPT
+
+    if include_result_contract:
+
+        from projektstyring.backend.roerbot_analysis_result_contract import (
+            validate_result_contract,
+            result_contract_fingerprint,
+        )
+
+        system_prompt += RESULT_CONTRACT_INSTRUCTIONS
+
     evidence_text = json.dumps(
-        reusable_evidence,
+        compact_evidence,
         ensure_ascii=False,
     )
 
@@ -583,7 +671,7 @@ def create_knowledge_binding_plan(
         messages=[
             {
                 "role": "system",
-                "content": KNOWLEDGE_BINDING_PROMPT,
+                "content": system_prompt,
             },
             {
                 "role": "user",
@@ -599,7 +687,9 @@ def create_knowledge_binding_plan(
         ],
         response_format={"type": "json_object"},
         temperature=0,
-        max_tokens=2500,
+        max_tokens=(
+            4000 if include_result_contract else 2500
+        ),
     )
 
     choice = response.choices[0]
@@ -614,12 +704,17 @@ def create_knowledge_binding_plan(
     if not isinstance(data, dict):
         raise ValueError("Kildeplanen skal være et objekt.")
 
-    if set(data) != {
+    expected_keys = {
         "goal",
         "facts",
         "operations",
         "unresolved",
-    }:
+    }
+
+    if include_result_contract:
+        expected_keys.add("result_contract")
+
+    if set(data) != expected_keys:
         raise ValueError("Ugyldige felter i kildeplanen.")
 
     if (
@@ -650,6 +745,14 @@ def create_knowledge_binding_plan(
             raise ValueError(
                 "Ugyldigt planfelt: " + name
             )
+
+    result_contract = None
+
+    if include_result_contract:
+
+        result_contract = validate_result_contract(
+            data["result_contract"]
+        )
 
     available_fields = {}
 
@@ -871,6 +974,18 @@ def create_knowledge_binding_plan(
         "binding_candidates_verified": False,
         "reusable_evidence": reusable_evidence,
         "binding_validations": binding_validations,
+        **(
+            {
+                "result_contract": result_contract,
+                "result_contract_fingerprint": (
+                    result_contract_fingerprint(
+                        result_contract
+                    )
+                ),
+            }
+            if include_result_contract
+            else {}
+        ),
     }
 
 EXECUTABLE_PLAN_PROMPT = """

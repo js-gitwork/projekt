@@ -416,3 +416,496 @@ skal bevares.
 Eksisterende domænelogik må ikke erstattes af
 parallel AI-genereret forretningslogik.
 
+---
+
+---
+
+# Udviklingsstatus – 2026-11-27
+
+## Overordnet arkitekturprincip
+
+Rørbots arkitektur bygger på en tydelig adskillelse mellem faglig forståelse, beregning, kvalitetssikring og permanent læring.
+
+AI skal:
+
+- Forstå brugerens informationsbehov.
+- Undersøge tilgængelige data og faglig evidens.
+- Identificere relevante datasæt og feltbetydninger.
+- Udforme genanvendelige analysemetoder.
+- Identificere variable parametre.
+- Udforme syntetiske testscenarier.
+- Diagnosticere faglige og tekniske uoverensstemmelser.
+- Foreslå revisioner og forbedringer.
+
+Python skal:
+
+- Validere strukturer, kontrakter og parametre.
+- Udføre deterministiske beregninger.
+- Kontrollere integritet og sporbarhed.
+- Eksekvere analyseprogrammer i et isoleret miljø.
+- Kontrollere reproducerbarhed.
+- Håndhæve betingelserne for permanent læring.
+
+AI's vurderinger må ikke alene autorisere faglig verificering eller produktionsgodkendelse.
+
+Arkitekturen skal være uafhængig af den konkrete sprogmodel. Mistral anvendes i udviklingsfasen, men skal senere kunne erstattes af en lokal model gennem den eksisterende AI-gateway.
+
+## C5 og fagligt datagrundlag
+
+C5 er fortsat autoritativ datakilde for registreret produktion.
+
+C5-integrationen er read-only. I udviklingsfasen må AI undersøge alle tilgængelige C5-tabeller gennem de kontrollerede dataværktøjer.
+
+Rollebaseret adgangskontrol skal etableres inden produktionsintegration.
+
+Aktuelle produktionsdata overføres ikke til AI som en del af analyseprogrammering og syntetisk testdesign.
+
+## KnowledgeCatalog og evidenskontrol
+
+Den permanente videnshukommelse skelner mellem dokumenterede metadata, observationer, foreløbige hypoteser, vurderede feltbindinger og verificeret faglig viden.
+
+EvidenceQuery anvendes til målrettet udvælgelse af relevant faglig evidens.
+
+Eksisterende vurderede feltbindinger er migreret til målrettede evidensforespørgsler.
+
+Evidensens integritet kontrolleres gennem deterministiske fingeraftryk. Ændringer i relevant evidens kan medføre krav om fornyet vurdering.
+
+Gemte analysemetoder må ikke behandles som selvstændig faglig evidens.
+
+## Komponentoversigt
+
+### roerbot_analysis_planner.py
+
+Ansvar:
+
+- Generere Python-baserede analyseprogrammer gennem AI-gatewayen.
+- Kontrollere programmets tekniske struktur og syntaks.
+- Begrænse programmet til beskrevne datasæt og felter.
+- Understøtte deklarative resultatkontrakter.
+- Generere parameterkontrakter og aktuelle parameterværdier.
+
+Grænseflade:
+
+`create_analysis_program()`
+
+Parametriseret planlægning aktiveres eksplicit med `parameterized=True`.
+
+Komponenten eksekverer ikke genereret kode og foretager ingen permanent lagring.
+
+### roerbot_analysis_data_loader.py
+
+Ansvar:
+
+- Hente nødvendige projektdata fra C5.
+- Kontrollere datagrundlagets omfang og struktur.
+- Normalisere værdier.
+- Kontrollere rækkeidentifikationer.
+- Beregne datafingeraftryk.
+
+Komponenten anvender de eksisterende read-only C5-værktøjer.
+
+En fuldstændig konsistent databasesnapshot på tværs af sideopdelte forespørgsler er endnu ikke garanteret.
+
+### roerbot_analysis_result_contract.py
+
+Ansvar:
+
+- Validere deklarative resultatkontrakter.
+- Kontrollere resultatstruktur og datatyper.
+- Normalisere decimalrepræsentationer.
+- Kontrollere grupperings- og sorteringsregler.
+- Muliggøre deterministisk sammenligning af resultater.
+
+Understøttede resultattyper:
+
+- scalar
+- record
+- records
+- grouped
+
+Decimaler repræsenteres som tekst uden unødvendig afrunding.
+
+Numerisk ækvivalente decimalrepræsentationer behandles ens.
+
+### roerbot_analysis_parameter_contract.py
+
+Ansvar:
+
+- Definere tilladte analyseparametre.
+- Validere konkrete parameterværdier.
+- Kontrollere datatyper, minimum, maksimum og tilladte værdier.
+- Normalisere parametre deterministisk.
+- Beregne kontrakt- og parameterfingeraftryk.
+
+Understøttede datatyper:
+
+- decimal
+- integer
+- string
+- boolean
+- date
+
+Alle deklarerede parametre er obligatoriske.
+
+Skjulte standardværdier, ukendte parametre, null-værdier og implicitte enhedskonverteringer er ikke tilladt.
+
+Decimalparametre accepteres som tekst eller heltal, ikke som Python-floats.
+
+Parameterkontrakten indeholder ingen projektspecifikke beregningsregler.
+
+### roerbot_analysis_sandbox.py
+
+Version 1.3-development.
+
+Ansvar:
+
+- Eksekvere ikke-betroet analyseprogramkode gennem Bubblewrap.
+- Anvende den eksisterende Seccomp-sikkerhedspolitik.
+- Begrænse ressourcer, køretid og output.
+- Levere data og parametre som separate variabler.
+- Dokumentere kode-, data-, parameter-, eksekverings- og outputfingeraftryk.
+
+Grænseflade:
+
+`execute_analysis(code, data, parameters=None)`
+
+Parametre overføres som strukturerede data og indsættes aldrig i programkode gennem tekstsubstitution.
+
+Eksisterende analyseprogrammer uden parametre fungerer fortsat.
+
+Sandkassen er endnu ikke produktionssikkerhedsgodkendt.
+
+### roerbot_analysis_method_validation.py
+
+Version 1.2-development.
+
+Ansvar:
+
+- Validere syntetiske testdefinitioner.
+- Kontrollere parameterdækning.
+- Eksekvere analyseprogrammer mod syntetiske data.
+- Sammenligne faktiske og forventede resultater.
+- Kontrollere reproducerbarhed og fingeraftryk.
+
+Parameterdækning kontrolleres gennem den fælles funktion:
+
+`validate_parameter_coverage()`
+
+For hver parameter kræves mindst ét testpar, hvor:
+
+- Datagrundlaget er identisk.
+- Øvrige parametre er identiske.
+- Den undersøgte parameter ændres.
+- Det forventede resultat ændres.
+
+Kontrollen kan afsløre programmer, som ignorerer en parameter eller anvender en fast indkodet værdi.
+
+Kravet er konservativt og kan afvise metoder med indbyrdes afhængige parametre.
+
+### roerbot_analysis_method_review.py
+
+Version 1.2-development.
+
+Ansvar:
+
+- Generere syntetiske tests uden adgang til analyseprogrammets kode.
+- Kontrollere syntetiske data mod det planlagte datasetskema.
+- Foretage en selvstændig AI-baseret metodevurdering.
+- Anvende den deterministiske metodevalidator.
+- Kontrollere sammenhængen mellem kode, kontrakter, kontekst og testgrundlag.
+
+Testdesigneren understøtter parametriserede testscenarier.
+
+Der anvendes højst to forsøg ved korrektion af ugyldig resultatstruktur eller utilstrækkelig parameterdækning.
+
+Entydige repræsentationsfejl kan normaliseres uden ændring af faglige værdier.
+
+Decimalparametre fra AI's JSON-svar kan normaliseres ud fra tallets originale tekstlige repræsentation, uden først at anvende den afrundede float-værdi.
+
+### roerbot_analysis_method_memory.py
+
+Ansvar:
+
+- Forberede permanente analysemetoder.
+- Kontrollere metodeidentitet og kontrakter.
+- Kontrollere testgrundlag og metodevurdering.
+- Kontrollere relevant faglig evidens.
+- Beregne og kontrollere metodefingeraftryk.
+
+Den eksisterende metodehukommelse understøtter genbrug af konkrete spørgsmål inden for ét projekt.
+
+Parametriseret permanent metodehukommelse og semantisk metodevalg er endnu ikke implementeret.
+
+### roerbot_memory_writer.py
+
+Ansvar:
+
+- Kontrollere betingelserne for permanent metodehukommelse.
+- Foretage kontrolleret lagring gennem KnowledgeService.
+- Understøtte dry-run.
+- Afvise inkonsistente eller ændrede eksisterende metoder.
+
+Gemte analysemetoder er foreløbige kompetencer, ikke formelt fagligt verificerede regler.
+
+Samtidige revisioner og yderligere beskyttelse af lagringsadgangen skal håndteres inden produktionsintegration.
+
+### roerbot_general_analysis.py
+
+Ansvar:
+
+- Koordinere den generelle analyseproces.
+- Vælge mellem ny analyseplanlægning og eksisterende metodehukommelse.
+- Kontrollere metodeintegritet og evidens.
+- Hente aktuelle data.
+- Eksekvere analyseprogrammet.
+- Validere resultatet mod resultatkontrakten.
+
+Eksisterende metodegenbrug aktiveres eksplicit i udviklingstilstand.
+
+Ugyldige gemte metoder afvises uden skjult fallback.
+
+Den integrerede eksekvering af parametriserede, permanent gemte metoder er endnu ikke etableret.
+
+### roerbot_analysis_method_revision.py
+
+Version 1.0-development.
+
+Ansvar:
+
+- Diagnosticere fejlede analysemetoder.
+- Klassificere sandsynlige fejlårsager.
+- Identificere relevante revisionsmål.
+- Genberegne udvalgte testfacit gennem en separat AI-opgave.
+- Bevare det oprindelige program og testgrundlag.
+- Udarbejde særskilte revisionsforslag.
+
+Grænseflader:
+
+- `prepare_revision_context()`
+- `validate_revision_diagnosis()`
+- `diagnose_analysis_method_failure()`
+- `recalculate_test_expectations()`
+
+Understøttede fejlklassifikationer:
+
+- program_error
+- test_expectation_error
+- contract_error
+- evidence_error
+- inconclusive
+
+Genberegneren modtager ikke programmets kode, tidligere testfacit, faktiske analyseresultater eller tidligere fejldiagnoser.
+
+Der foretages ingen automatisk revision eller permanent lagring.
+
+Hvis genberegningen ikke medfører ændringer, returneres status `recalculation_no_progress`.
+
+### roerbot_expression_evaluator.py
+
+Version 1.1-development.
+
+Ansvar:
+
+- Evaluere deklarative aritmetiske og logiske udtryk.
+- Foretage deterministiske sammenligninger.
+- Hente eksplicitte felt- og parameterreferencer.
+- Kontrollere null-værdier.
+- Validere samtlige udtryksgrene inden evaluering.
+
+Grænseflader:
+
+- `validate_expression()`
+- `evaluate_expression()`
+
+Understøttede operationer:
+
+- add, subtract, multiply, divide
+- decimal, absolute
+- gt, gte, lt, lte, eq, ne
+- and, or, not
+- field, parameter, constant
+- is_null
+
+Numeriske operationer anvender Decimal.
+
+Strukturel validering omfatter også logiske grene, der kortsluttes under eksekvering.
+
+Udtryk er begrænset til maksimalt 200 knudepunkter og en maksimal dybde på 20.
+
+Komponenten anvender ingen dynamisk kodeeksekvering, AI eller databaseadgang.
+
+Formålet er at etablere et afgrænset, deterministisk kontrolgrundlag, ikke en parallel generel analysemotor.
+
+## Resultater fra udviklingsforsøg
+
+### Permanent metodegenbrug
+
+En konkret længdeafvigelsesanalyse for projekt V167310 er tidligere gemt permanent i KnowledgeCatalog.
+
+Integreret metodegenbrug blev gennemført på ca. 0,765 sekunder uden nye AI-kald.
+
+Metoden indlæste aktuelle C5-data og gennemførte beregningen gennem den eksisterende sandkasse.
+
+Resultatet var installation 125,0 med:
+
+- Oprindelig længde: 29,70 meter.
+- Opmålt længde: 26,86 meter.
+- Absolut forskel: 2,84 meter.
+
+Metoden er begrænset til det konkrete spørgsmål og projekt.
+
+### Parametriseret metodeudvikling
+
+Mistral har selvstændigt genereret analyseprogrammer med en variabel afvigelsesgrænse.
+
+Parameterkontrakten og aktuelle parametre blev teknisk valideret.
+
+Det samme program kunne afprøves med forskellige parameterværdier uden ændring af programkode eller datagrundlag.
+
+Parameterdækning blev demonstreret med identiske syntetiske data og grænseværdierne 0 og 0,1 meter.
+
+### Fejl i AI-genererede testfacit
+
+En parametriseret metode blev afprøvet med ni syntetiske tests.
+
+Resultat:
+
+- Seks beståede tests.
+- Tre fejlede tests.
+- 15 sandkasseeksekveringer.
+
+Alle tre fejl skyldtes, at AI's forventede resultater fejlagtigt medtog værdier præcis på en streng numerisk grænse.
+
+Analyseprogrammet anvendte korrekt større end-operatoren.
+
+Den AI-baserede faglige kvalitetskontrol opdagede ikke modstriden.
+
+Den deterministiske metodevalidator forhindrede godkendelse af kandidaten.
+
+### Fejldiagnose og genberegning
+
+Den permanente diagnosekomponent identificerede korrekt alle tre fejlede tests som test_expectation_error.
+
+AI's begrundelser indeholdt dog yderligere faglige og logiske fejl.
+
+En efterfølgende uafhængig genberegning gentog de oprindelige fejlagtige testfacit.
+
+AI angav eksplicit, at 1,0 > 1 var sandt.
+
+Revisionsforslaget medførte derfor ingen ændringer.
+
+Den oprindelige kandidat blev bevaret, og ingen parametriseret metode blev gemt permanent.
+
+## Arkitektonisk beslutning efter udviklingsforsøgene
+
+Princippet om adskillelse mellem AI-baseret forståelse og deterministisk beregning skal også gælde for Rørbots egen læreproces.
+
+AI skal, hvor det er muligt, beskrive faglige kontrolregler deklarativt frem for selv at beregne testfacit.
+
+Python skal evaluere disse regler.
+
+Kontroludtryk skal udvikles uafhængigt af analyseprogrammets implementering.
+
+Den eksisterende Python-baserede analysemotor bevares til generelle og mere komplekse analyser.
+
+Der må ikke etableres en ny samling projektspecifikke særregler.
+
+## Teststatus ved sessionens afslutning
+
+Samlet permanent regressionssuite:
+
+**225 tests bestået.**
+
+Den samlede testsuite omfatter blandt andet:
+
+- Evidensforespørgsler og evidensfingeraftryk.
+- Metodehukommelse og integritetskontrol.
+- Resultatkontrakter.
+- Analyseplanstatus.
+- Uafhængigt testdesign.
+- Metodevurdering.
+- Parametriseret metodevalidering.
+- DataLoader.
+- AnalysisSandbox.
+- Generel analyseeksekvering.
+- ExpressionEvaluator.
+
+ExpressionEvaluator har 36 permanente tests.
+
+Parameterkontrakten og sandkassens parametertransport er desuden funktionstestet særskilt.
+
+Den permanente diagnose- og revisionskomponent er afprøvet med live AI-kald, men mangler endnu sin egen komplette permanente regressionssuite.
+
+Beståede regressionstests er ikke ensbetydende med produktionsgodkendelse.
+
+## Kendte begrænsninger og sikkerhedspunkter
+
+- AI kan stadig fejlfortolke eller fejlberegne faglige testfacit.
+- AI-genererede programmer kan indeholde skjulte standardværdier.
+- Brede exception-handlere kan skjule datakvalitetsproblemer.
+- Resultatkontrakternes beskrivelser skal automatisk gøres parameteruafhængige, når det er fagligt relevant.
+- ExpressionEvaluator mangler fuldstændig statisk typekontrol og enhedskontrol.
+- Decimaldivision kan indebære afrunding.
+- Decimalberegningernes præcisions- og kontekstregler skal gennemgås.
+- Deklarative kontroludtryk understøtter endnu ikke aggregeringer, joins eller komplette datasetberegninger.
+- Strukturvalidering er ikke bevis for fagligt korrekte kontrolregler.
+- Permanente parametriserede analysemetoder er endnu ikke implementeret.
+- Semantisk metodevalg er endnu ikke implementeret.
+- Permanent lagring kræver yderligere adgangs- og samtidighedskontrol.
+- Produktionssikkerhed og rollebaseret adgangskontrol er ikke godkendt.
+
+## Præcist genoptagelsespunkt
+
+Næste udviklingssession starter ved integrationen mellem AI og ExpressionEvaluator.
+
+Første funktionelle mål:
+
+1. Lad AI generere deklarative kontroludtryk ud fra et fagligt spørgsmål, datasetskema, evidens og parameterkontrakt.
+2. Validér udtrykkene deterministisk mod de tilladte felter og parametre.
+3. Evaluér kontroludtrykkene på syntetiske testdata.
+4. Lad Python beregne forventede resultater, hvor det deklarative kontrolgrundlag er tilstrækkeligt.
+5. Sammenlign disse resultater med det eksisterende analyseprogram.
+6. Integrér kontrolgrundlaget i testdesign og metoderevision.
+7. Etablér permanente regressionstests for de nye komponenter.
+8. Fortsæt derefter med permanent parametriseret metodehukommelse og semantisk metodevalg.
+
+Den eksisterende parametriserede kandidat for V167310 kan anvendes som udviklingsgrundlag.
+
+Midlertidige udviklingsfiler på Clanker:
+
+- `/tmp/roerbot_method_candidate_pob8nocp.json`
+- `/tmp/roerbot_parameterized_candidate_7qh4bg7d.json`
+- `/tmp/roerbot_revision_proposal_oh25dhul.json`
+
+Filerne er midlertidige og må ikke committes til Git.
+
+De kan forsvinde ved genstart eller systemoprydning. Næste session skal derfor kontrollere deres tilgængelighed.
+
+## Udviklingsarbejdsform
+
+Nye kildefiler oprettes fortrinsvis med nano.
+
+Eksisterende større kildefiler redigeres i VSCodium.
+
+Kodeændringer skal være tydeligt dokumenteret med komponentansvar, grænseflader, sikkerhedsbegrænsninger og faglig afgrænsning.
+
+Terminalkommandoer skal være kompatible med fish.
+
+Git anvendes til versionsstyring frem for manuelle backupkopier.
+
+Hver udviklingssession afsluttes med:
+
+- Opdateret Markdown-dokumentation.
+- Dokumenteret teststatus.
+- Præcist genoptagelsespunkt.
+- Gennemgang af relevante Git-ændringer.
+- Commit og push til GitHub.
+- Kontrol af den endelige Git-status.
+
+Ingen hemmeligheder, midlertidige analysefiler eller uvedkommende ændringer må medtages i commits.
+
+**Udviklingssession afsluttet 27. november 2026 med 225 beståede regressionstests.**
+
+Udviklingsgrundlaget er desuden bevaret i
+`/home/media/.local/state/roerbot/development/2026-11-27/`
+uden for Git-repositoriet.

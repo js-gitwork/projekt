@@ -55,39 +55,43 @@ arkitekturbeslutning.
 
 ---
 
-# 3. Databasen er source of truth
+# 3. Autoritative datakilder og dataejerskab
 
-Alle gældende driftsdata skal have én autoritativ kilde:
+Hvert datadomæne skal have én autoritativ kilde.
+
+Der er ikke krav om, at alle virksomhedens data skal
+kopieres til én fælles database.
+
+Eksempler på dataejerskab:
+
+- ERP-systemet ejer de registreringer, det er ansvarligt for.
+- Projektstyring ejer egne planer, scenarier og beslutninger.
+- Projektstyring ejer egne snapshots og sin historik.
+- Andre kilder kan være autoritative for andre datadomæner.
+
+Kildens ansvar skal være dokumenteret.
+
+Projektstyrings egne vedvarende domænedata følger:
 
 DATABASE → REPOSITORY → SERVICE
 
-Dette gælder blandt andet:
+Eksterne datakilder tilgås gennem godkendte adaptere
+eller services med klart definerede adgangsrettigheder.
 
-- projekter
-- installationer
-- tekniske assets
-- brønde
-- stræk
-- stik
-- hold
-- kalendere
-- kapaciteter
-- assignments
-- projektregler
-- scenarier
-- revisioner
-- beslutninger
-- snapshots
-- historik
+AI og andre klienter må ikke etablere alternative
+sandhedskilder.
 
-Produktionskode må ikke vælge mellem database og gamle JSON-data.
+Hvis to autoritative kilder giver modstridende oplysninger,
+skal uoverensstemmelsen synliggøres og undersøges.
 
-Hvis data er migreret til databasen, skal gammel JSON-baseret
-dataadgang fjernes.
+Der må ikke foretages skjult fallback eller automatisk
+overskrivning for at skjule en uoverensstemmelse.
 
-Manglende databasedata skal give en synlig fejl.
+En kopi, cache eller importeret registrering bliver ikke
+automatisk autoritativ, fordi den findes i PostgreSQL.
 
-Systemet må ikke stille og roligt falde tilbage til JSON.
+Dataejerskab skal fastlægges på domæne- og feltniveau,
+når forskellige systemer deler oplysninger om samme objekt.
 
 ---
 
@@ -111,18 +115,29 @@ Ny produktionsfunktionalitet må ikke afhænge af dem.
 
 ---
 
-# 5. Repository-laget ejer dataadgangen
+# 5. Kontrolleret adgang til datakilder
 
-Vedvarende domænedata tilgås gennem repositories.
+Projektstyrings egne vedvarende domænedata tilgås gennem
+repositories og domæneservices.
 
-Andre komponenter skal ikke:
+Eksterne kilder tilgås gennem godkendte dataadaptere
+og services.
 
-- læse projekt-JSON direkte
-- skrive direkte til gamle projektfiler
-- implementere alternative datakilder
-- have deres egen skjulte persistence
+Alle adgangsveje skal håndhæve relevante rettigheder.
 
-Repositories repræsenterer adgangen til systemets objektive sandhed.
+AI-modeller må ikke have ubegrænset databaseadgang.
+
+Undersøgende læseadgang må ikke give mulighed for at
+omgå domæneservices, godkendelser eller transaktioner.
+
+Komponenter må ikke:
+- læse gamle projekt-JSON-filer som alternativ datakilde
+- oprette parallel persistent domænelagring
+- skjule datamangler gennem fallback
+- ændre eksterne data uden en særskilt godkendt integration
+
+En kildeadapter skal beskrive sit ansvar, sine
+begrænsninger og sin sikkerhedsmodel.
 
 ---
 

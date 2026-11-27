@@ -537,6 +537,7 @@ def review_field_binding_proposals(
     *,
     project_id: str,
     proposals: list[dict[str, Any]],
+    evidence_query_test: bool = False,
 ) -> list[dict[str, Any]]:
     """Vurder flere feltbindinger i ét samlet AI-kald.
 
@@ -776,52 +777,107 @@ def review_field_binding_proposals(
     if not prepared:
         return []
 
-    # Medtag også relevant kontekst, som forslaget
-    # selv kan have undladt at referere til.
-
-    context_entries = []
-
-    for entry in entries.values():
-
-        if not applicable(entry):
-            continue
-
-        classification = entry[
-            "source_assessment"
-        ]["classification"]
-
-        if classification in (
-            "user_business_statement",
-            "observed_field_comparison",
-            "documented_field_metadata",
-            "business_verified",
-            "technically_verified",
-        ):
-
-            context_entries.append(entry)
-    context_entries.sort(
-        key=lambda entry: entry["knowledge_key"]
+    from projektstyring.backend.roerbot_evidence_query import (
+        create_binding_evidence_query,
+        execute_evidence_query,
     )
 
-    context_hash = fingerprint(context_entries)
+    targeted_proposals = []
+    targeted_context = {}
 
-    context_keys = [
-        entry["knowledge_key"]
-        for entry in context_entries
-    ]
+    for proposal_id, item in prepared.items():
+
+        proposal = item["proposal"]
+
+        query = create_binding_evidence_query(
+            project_id=project_id,
+            proposal=proposal,
+            required_keys=list(item["evidence"]),
+        )
+
+        result = execute_evidence_query(
+            query=query,
+            knowledge_index=index,
+        )
+
+        if not result["query_complete"]:
+            raise ValueError(
+                "Ufuldstaendig evidensforespoergsel."
+            )
+
+        item["targeted_query_result"] = result
+
+        targeted_context.update(
+            result["evidence"]
+        )
+
+        targeted_proposals.append({
+            "proposal_id": proposal_id,
+            "proposal": proposal,
+            "evidence": sorted(
+                item["evidence"]
+            ),
+            "additional_context": sorted(
+                set(result["evidence"])
+                - set(item["evidence"])
+            ),
+            "guidance": result["guidance_context"],
+        })
 
     payload = {
         "project_id": project_id,
-        "proposals": [
-            {
-                "proposal_id": proposal_id,
-                "proposal": item["proposal"],
-                "evidence": item["evidence"],
-            }
-            for proposal_id, item in prepared.items()
-        ],
-        "additional_context": context_entries,
+        "proposals": targeted_proposals,
+        "evidence_catalog": targeted_context,
+        "additional_context": [],
+        "context_instructions": (
+            "Evidence_catalog indeholder alle udvalgte evidensposter. "
+            "Poster er indekseret efter knowledge_key. "
+            "Evidence indeholder direkte evidensnoegler. "
+            "Additional_context indeholder supplerende evidensnoegler. "
+            "Slaa noeglerne op i evidence_catalog. "
+            "Kontroller alternative og modstridende oplysninger. "
+            "Guidance er tidligere fortolkninger, ikke primaere kildebeviser. "
+            "Henvis kun til knowledge_keys i det enkelte forslags evidence. "
+            "Anbefal revision hvis yderligere direkte evidens er noedvendig. "
+            "En accept er en foreloebig faglig vurdering. "
+            "Beskriv aldrig en feltbinding som verificeret alene paa grund af denne vurdering. "
+        ),
     }
+
+    context_entries = list(
+        targeted_context.values()
+    )
+
+    from time import perf_counter
+    import sys
+
+    payload_bytes = len(
+        json.dumps(
+            payload,
+            ensure_ascii=False,
+            default=str,
+        ).encode("utf-8")
+    )
+
+    print(
+        f"[LEARNING] Proposals: {len(prepared)}",
+        file=sys.stderr,
+        flush=True,
+    )
+
+    print(
+        f"[LEARNING] Context entries: {len(context_entries)}",
+        file=sys.stderr,
+        flush=True,
+    )
+
+    print(
+        f"[LEARNING] Payload bytes: {payload_bytes}",
+        file=sys.stderr,
+        flush=True,
+    )
+
+    ai_started = perf_counter()
 
     response = ai.chat(
         messages=[
@@ -841,6 +897,23 @@ def review_field_binding_proposals(
         response_format={"type": "json_object"},
         temperature=0,
         max_tokens=5000,
+    )
+
+    ai_seconds = perf_counter() - ai_started
+
+    usage = getattr(response, "usage", None)
+
+    print(
+        f"[LEARNING] AI seconds: {ai_seconds:.3f}",
+        file=sys.stderr,
+        flush=True,
+    )
+
+    print(
+        "[LEARNING] Token usage:",
+        usage,
+        file=sys.stderr,
+        flush=True,
     )
 
     choice = response.choices[0]
@@ -988,12 +1061,64 @@ def review_field_binding_proposals(
             "project_id": project_id,
             "proposal_hash": item["proposal_hash"],
             "evidence_hash": item["evidence_hash"],
-            "context_hash": context_hash,
-            "context_keys": context_keys,
+            "context_hash": item[
+                "targeted_query_result"
+            ]["context_fingerprint"],
+            "context_keys": item[
+                "targeted_query_result"
+            ]["evidence_keys"],
+            "evidence_query": item[
+                "targeted_query_result"
+            ]["query"],
+            "evidence_query_fingerprint": item[
+                "targeted_query_result"
+            ]["context_fingerprint"],
         })
     if seen_ids != set(prepared):
         raise ValueError(
             "Læringsvurderingen er ikke komplet."
         )
+
+    if evidence_query_test:
+
+        for review in results:
+
+            item = prepared[
+                review["proposal_id"]
+            ]
+
+            result = item[
+                "targeted_query_result"
+            ]
+
+            review["evidence_query"] = result[
+                "query"
+            ]
+
+            review["targeted_context_fingerprint"] = result[
+                "context_fingerprint"
+            ]
+
+            review["targeted_evidence_keys"] = result[
+                "evidence_keys"
+            ]
+
+            review["targeted_evidence_count"] = result[
+                "evidence_count"
+            ]
+
+            review["targeted_guidance_count"] = result[
+                "guidance_count"
+            ]
+
+            review["test_only"] = True
+
+            # Forhindrer at den gamle MemoryWriter
+            # accepterer vurderingen til lagring.
+
+            review["proposal_hash"] = None
+            review["evidence_hash"] = None
+            review["context_hash"] = None
+            review["context_keys"] = []
 
     return results
