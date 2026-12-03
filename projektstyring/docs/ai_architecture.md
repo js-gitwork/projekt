@@ -909,3 +909,165 @@ Ingen hemmeligheder, midlertidige analysefiler eller uvedkommende ændringer må
 Udviklingsgrundlaget er desuden bevaret i
 `/home/media/.local/state/roerbot/development/2026-11-27/`
 uden for Git-repositoriet.
+
+---
+
+## Udviklingsstatus 2026-12-03
+
+### Nye komponenter
+
+#### roerbot_analysis_control_planner.py
+Version: 1.1-development
+
+Ansvar:
+- AI-generering af uafhængige deklarative kontrolplaner.
+- Validering af kontrolplanernes struktur og referencer.
+- Statisk type- og null-validering.
+- Maksimalt ét kontrolleret AI-revisionsforsøg.
+- Deterministisk beregning af forventede analyseresultater.
+- Normalisering gennem eksisterende resultatkontrakt.
+- Fingerprints af kontrolplan, kontekst og resultater.
+
+Centrale funktioner:
+- create_control_plan()
+- validate_control_plan()
+- evaluate_control_plan()
+
+Kontrolplanlæggeren modtager ikke analyseprogrammets
+kode, tidligere testfacit eller beregnede resultater.
+
+Versionen understøtter enkelt-tabel-analyser med
+resultattypen records.
+
+#### roerbot_expression_type_validation.py
+Version: 1.1-development
+
+Ansvar:
+- Statisk kontrol af operanders datatyper.
+- Identifikation af potentielle null-operationer.
+- Analyse af AND/OR-kortslutning.
+- Videreførelse af null-garantier fra filter til projection.
+- Kontrol af kompatibilitet med resultatkontrakter.
+- Detaljerede fejlbeskrivelser ved ugyldige sammenligninger.
+
+Centrale funktioner:
+- validate_expression_types()
+- guaranteed_non_null_fields()
+- validate_projection_type()
+
+Komponenten ændrer ikke faglige udtryk og erstatter
+ikke manglende værdier.
+
+### Verificerede resultater
+
+- Statisk type- og null-validering funktionstestet.
+- Ugyldige AI-genererede kontrolplaner afvises.
+- Kontrolleret AI-revision funktionstestet.
+- Forbedret fejlfeedback medførte i seneste live-test,
+  at Mistral korrigerede alle tre manglende null-kontroller.
+- Mistral kunne endnu ikke levere en fuldt gyldig
+  kontrolplan grundet nullable installationsidentifikation.
+- Manuelt gennemgået kontrolplan evaluerede alle ni
+  oprindelige syntetiske tests.
+- Seks tidligere testfacit blev reproduceret.
+- Tre fejlagtige AI-genererede testfacit blev korrigeret.
+- Tre yderligere datakvalitetstests bestod.
+- Det eksisterende analyseprogram bestod valideringen
+  med deterministisk beregnede testfacit.
+- Kontrolberegningerne krævede ingen AI-kald.
+- Oprindelige kandidater blev ikke ændret.
+- Ingen permanente metoder blev gemt.
+- Ingen databaseændringer.
+
+Samlet tid for manuel kontroltest: 0,593 sekunder.
+Efterfølgende programvalidering: 0,628 sekunder.
+
+### Udviklingskandidat
+
+Fil:
+roerbot_manual_control_candidate_epalzc6q.json
+
+Bevaringsmappe:
+~/.local/state/roerbot/development/2026-12-03/
+
+Kandidaten er udelukkende til udviklingsbrug.
+
+Resultatkontrakten blev midlertidigt justeret til
+at tillade null i installationsnummeret.
+
+Ændringen er ikke en generel faglig godkendelse af
+nullable installationsidentifikation.
+
+### Arkitekturbeslutninger
+
+AI beskriver faglige kontrolregler.
+Python udfører deterministiske beregninger.
+
+Uafhængige beregningsveje forbedrer kvalitetssikringen,
+men garanterer ikke alene faglig korrekthed.
+
+Rørbot skal fremover understøtte to komplementære
+arbejdsformer inden for samme assistent:
+
+1. Hurtig planlægning, scenariebygning og mødedeltagelse.
+2. Undersøgende assistance med direkte read-only
+   undersøgelse af C5 og genbrug af indlærte metoder.
+
+Den eksisterende Context Builder bevares til
+afgrænsede planlægningsopgaver.
+
+AI skal forstå brugerens hensigt og vælge relevant
+arbejdsform uden nøgleordsbaseret routing.
+
+Undersøgelser må ikke overskrive aktive scenarier.
+
+Manglende oplysninger i den aktuelle kontekst er
+ikke dokumentation for, at oplysningerne ikke findes.
+
+Integration af arbejdsformerne afventer færdiggørelse
+af den nye analysebackend.
+
+### Nye huskepunkter
+
+- Kontrol af resultatkontrakters faglige og tekniske
+  realiserbarhed inden metodegenerering.
+- Systematisk testdækning af nullable datafelter.
+- Samlet struktureret rapportering af valideringsfejl.
+- Eksplicit og fagligt forsvarlig null-semantik.
+- Synliggørelse af manglende installationsidentifikation.
+- Teknisk rækkeidentifikation og datakvalitetsadvarsler.
+- Statisk enhedskontrol og decimalpræcisionspolitik.
+- Kontrol af skjulte standardværdier og brede
+  exception-handlere i analyseprogrammer.
+
+Ny praktisk accepttest:
+V167310: Liste med installationsnummer, opgavebeskrivelse
+og udførelsesdato i én kolonne.
+
+Udførelsesdatoens C5-feltbinding er endnu ikke verificeret.
+Delvist og fuldt færdige installationer skal adskilles.
+
+### Begrænsninger
+
+- Ingen joins eller aggregeringer i ControlPlanner v1.
+- Ingen fuldt automatisk godkendt AI-genereret kontrolplan.
+- Ingen automatisk revision af permanente metoder.
+- Ingen permanent indlæring baseret på dagens kandidat.
+- Ingen produktionsgodkendelse.
+- Permanente regressionstests for dagens komponenter
+  mangler fortsat.
+
+### Næste udviklingssession
+
+1. Etabler permanente regressionstests for
+   ExpressionTypeValidation og AnalysisControlPlanner.
+2. Gennemfør samlet regressionstest inklusive de
+   tidligere 225 beståede tests.
+3. Integrer deterministiske kontrolresultater i
+   metodevalidering og metoderevision.
+4. Afklar kontraktrealiserbarhed og testdækning.
+5. Fortsæt parametriseret metodehukommelse.
+6. Etabler semantisk metodevalg og backend-orkestrering.
+
+Undlad at skifte fokus til brugergrænsefladeintegration,
+før analysebackendens kvalitetssikring er på plads.
