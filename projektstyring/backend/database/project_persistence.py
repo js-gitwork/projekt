@@ -1310,13 +1310,14 @@ def synchronize_project(
             )
         )
 
-        incoming_installations = list(
-            project_data.get(
-                "installations",
-                [],
-            )
-        )
-
+        # Installation 0 er reserveret til VPManholes
+        # selvstændige brøndrenoveringer og skal ikke
+        # behandles som en produktionsinstallation.
+        incoming_installations = [
+            item
+            for item in project_data.get("installations", [])
+            if str(item["id"]).strip() != "0"
+        ]
         existing_max_sequence = max(
             (
                 installation.sequence
@@ -1362,10 +1363,7 @@ def synchronize_project(
             default_sequence,
             installation_data,
         ) in enumerate(
-            project_data.get(
-                "installations",
-                [],
-            ),
+            incoming_installations,
             start=1,
         ):
             installation_no = str(
@@ -1490,6 +1488,14 @@ def synchronize_project(
         for installation in (
             existing_installations
         ):
+            # Bevar VPManholes interne installationsreference.
+            # Installationen skal have en unik sequence,
+            # men må ikke deaktiveres ved projektgemning.
+            if installation.installation_no == "0":
+                installation.sequence = next_inactive_sequence
+                next_inactive_sequence += 1
+                continue
+
             if (
                 installation.installation_no
                 not in

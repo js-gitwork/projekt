@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import argparse
@@ -87,11 +86,19 @@ def collect_requirements(rows):
             ):
                 continue
 
-            position = installation_key(
-                payload.get("POSITIONTXT")
-            )
+            raw_position = payload.get("POSITIONTXT")
+            position = installation_key(raw_position)
+
+            # Selvstændige brønde får lokal installation 0.
             if not position:
-                continue
+                raw_text = (
+                    "" if raw_position is None
+                    else str(raw_position).strip()
+                )
+                if raw_text in {"", "\x02"}:
+                    position = "0"
+                else:
+                    continue
 
             key = (project_id, manhole_no)
             item = result.setdefault(
@@ -146,6 +153,12 @@ def collect_requirements(rows):
                 item["bottom_positions"].add(position)
 
     for item in result.values():
+        # Prioritér en rigtig markeret installation.
+        if item["marked_positions"] - {"0"}:
+            item["marked_positions"].discard("0")
+            item["top_positions"].discard("0")
+            item["bottom_positions"].discard("0")
+
         item["needs_photos"] = not item["has_c5_completion"]
 
     return result
@@ -350,6 +363,19 @@ def run(*, apply: bool, project_ids: list[str]) -> int:
                         # Markér som behandlet uden DB-skrivning.
                         project_refs[installation_no] = None
                         counts["planned_installation_refs"] += 1
+
+                # En deaktiveret lokal reference skal genbruges.
+                if installation_no == "0":
+                    reference = project_refs.get("0")
+                    if reference is not None and not reference.active:
+                        actions.append(
+                            f"GENAKTIVER INSTALLATION 0: {project_id}"
+                        )
+                        if apply:
+                            reference.active = True
+                            counts["reactivated_installation_refs"] += 1
+                        else:
+                            counts["planned_reactivations"] += 1
 
                 previous_metadata = (
                     previous.metadata_data or {}

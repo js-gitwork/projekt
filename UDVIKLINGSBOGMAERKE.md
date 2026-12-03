@@ -240,3 +240,118 @@ SIKKERHEDSNÅLE
 - Periodisk C5-synkronisering.
 - Administrativ projektlukning.
 - Månedlig afregningsrapport 15.-14.
+
+---
+
+## 2026-12-03 – VPManhole: Selvstændige brøndrenoveringer
+
+### Problem og fejlårsag
+
+Brønd 200050S på projekt V167500 var markeret til
+totalrenovering i C5, men fremgik ikke af VPManhole.
+
+C5 tillader selvstændige brøndrenoveringer uden
+installationsnummer (POSITIONTXT).
+
+Manhole Bridge frasorterede tidligere alle registreringer
+uden et gyldigt installationsnummer.
+
+### Arkitekturbeslutning
+
+Installation "0" reserveres som intern installationsreference
+til selvstændige brøndrenoveringer i VPManhole.
+
+- Der oprettes højst én installation 0 pr. projekt.
+- Referencen oprettes automatisk efter behov.
+- Både DS437 og Total understøttes.
+- Et rigtigt markeret installationsnummer har prioritet.
+- Installation 0 eksisterer kun lokalt i PostgreSQL.
+- C5 forbliver autoritativ datakilde med læseadgang.
+- Ingen databasemigrering nødvendig.
+- Eksisterende billedmapper og afleveringer bevares.
+- Nye billedmapper forventes navngivet:
+  "<brøndnummer> Inst. 0".
+
+Installation 0 er en teknisk reference og ikke en fysisk
+produktionsinstallation.
+
+### Ændrede komponenter
+
+#### backend/c5_sync/manhole_bridge.py
+
+- Understøtter tom POSITIONTXT, None og C5-markøren \x02.
+- Tildeler installation "0" til selvstændige brønde.
+- Genbruger eksisterende installationsreferencer.
+- Genaktiverer om nødvendigt installation 0.
+- Prioriterer rigtige markerede installationsnumre.
+- Bevarer beskyttelsen af historisk afsluttede arbejder
+  og allerede afleverede fotoopgaver.
+
+#### backend/database/project_persistence.py
+
+- Filtrerer installation 0 fra indkommende produktionsdata.
+- Beskytter installation 0 mod deaktivering ved projektgemning.
+- Bevarer en unik sequence for installationsreferencen.
+- Opretter ikke produktionsopgaver for installation 0
+  gennem synchronize_project().
+
+#### backend/repositories/database_project_repository.py
+
+- Filtrerer installation 0 fra almindelige projektdata.
+- Forhindrer dermed referencen i at indgå i den normale
+  produktionsplanlægning og holdtildeling.
+
+#### backend/repositories/technical_asset_repository.py
+
+- Filtrerer installation 0 fra den tekniske installationsliste.
+- Bevarer selve brøndene i projektets tekniske oplysninger.
+- Reserverer installation 0 mod almindelig manuel oprettelse.
+- Beskyttelsen omfatter formaterne 0, 0.0 og 0,0.
+
+#### tests/test_manhole_bridge.py
+
+Ny regressionstestfil til C5-brøndsynkronisering.
+
+### Verificerede resultater
+
+- Ingen installation 0 fundet i eksisterende PostgreSQL-data
+  eller i de undersøgte åbne C5-projekter før ændringen.
+- Python-syntakskontrol bestået.
+- Git diff --check bestået.
+- 16 unittests bestået inklusive eksisterende VPManhole-tests.
+- Forhåndsvisning på V167500 bestået.
+- Forhåndsvisning på samtlige åbne projekter bestået.
+- Ni tidligere oversete brøndrenoveringer importeret.
+- Fire yderligere historisk afsluttede brønde identificeret
+  uden oprettelse af nye fotoopgaver.
+- 114 eksisterende registreringer uændrede ved første preview.
+
+Importerede brønde:
+
+| Projekt | Installation | Brønde | Type |
+|---|---|---|---|
+| V165980 | 0 | BR1B-BR8B | DS437 |
+| V167500 | 0 | 200050S | Total |
+
+VPManholeService.list_project_installations() returnerer
+korrekt begge installationer med alle ni brønde.
+
+Automatisk C5-synkronisering genaktiveret.
+
+### Resterende integrationstests
+
+- Praktisk billedregistrering på installation 0.
+- ZIP-eksport og korrekt navngivning af billedmapper.
+- Verificér at installation 0 forbliver aktiv efter en
+  almindelig projektgemning i Rørbot.
+- Verificér at installation 0 ikke vises i planlægningen.
+- Eventuel reservation af øvrige numeriske nulformater.
+- Kontrollér adfærd hvis C5 senere anvender nummer 0
+  som et egentligt installationsnummer.
+
+### Fortsættelsespunkt
+
+Gennemfør resterende integrationstests ved næste relevante
+praktiske brøndrenovering.
+
+Ingen ændring af C5-data eller eksisterende billedhistorik.

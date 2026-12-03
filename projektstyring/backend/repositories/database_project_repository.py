@@ -284,14 +284,20 @@ class DatabaseProjectRepository:
         project: Project,
         committed_decisions: list[Decision] | None = None,
     ) -> dict[str, Any]:
+        # Installation 0 er en intern reference til
+        # selvstændige brøndrenoveringer i VPManhole.
+        # Den indgår ikke i produktionsplanlægningen.
         installations = sorted(
-            project.installations,
+            (
+                item
+                for item in project.installations
+                if item.installation_no != "0"
+            ),
             key=lambda item: (
                 item.sequence,
                 item.installation_no,
             ),
         )
-
         task_assignments: dict[
             str,
             dict[str, set[str]],

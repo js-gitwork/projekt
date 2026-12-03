@@ -502,6 +502,14 @@ class TechnicalAssetRepository:
                 "Installationsnummer skal angives."
             )
 
+        if normalized_installation_no.replace(",", ".") in {
+            "0", "0.0"
+        }:
+            raise ValueError(
+                "Installation 0 er reserveret til "
+                "selvstændige brøndrenoveringer i VPManhole."
+            )
+
         with self._session_scope() as session:
             project = session.get(
                 Project,
@@ -1662,8 +1670,14 @@ class TechnicalAssetRepository:
     ) -> dict[str, Any]:
         installations = []
 
+        # Installation 0 er en intern VPManhole-reference
+        # og repræsenterer ikke et fysisk ledningsstræk.
         for installation in sorted(
-            project.installations,
+            (
+                item
+                for item in project.installations
+                if item.installation_no != "0"
+            ),
             key=lambda item: (
                 item.sequence,
                 item.installation_no,
