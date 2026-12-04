@@ -1832,3 +1832,573 @@ Prioriteret raekkefoelge:
 
 Udviklingen fortsaetter fra backend med
 409 bestaaede permanente regressionstests.
+
+---
+
+# Udviklingsstatus 2026-12-04 – afsluttende session
+
+## Samlet status
+
+Den deklarative analysearkitektur er videreudviklet
+med en fælles analysespecifikation, deterministisk
+gennemførlighedskontrol og implementering af
+eksplicitte datakvalitetsregler.
+
+Samlet regressionstest: 574/574 bestået.
+
+Ved dagens begyndelse: 225 regressionstests.
+Ved dagens afslutning: 574 regressionstests.
+Tilføjet i dagens udvikling: 349 tests.
+
+Komponenterne er udviklet og testet i udviklingsmiljøet.
+
+Der er ikke givet produktionsgodkendelse.
+
+## 1. ResultContractFeasibility
+
+Fil:
+backend/roerbot_result_contract_feasibility.py
+
+Version: 1.0-development
+
+Primær grænseflade:
+assess_result_contract_feasibility()
+
+Ansvar:
+
+- Kontrollere beregningsgrundlagets tekniske
+  gennemførlighed.
+- Kontrollere filterudtrykkets type og null-sikkerhed.
+- Udlede garanterede non-null-kildefelter.
+- Kontrollere resultatprojektionens datatyper.
+- Identificere konflikter med resultatkontraktens
+  nullable-krav.
+- Rapportere konflikter uden automatisk kontraktændring.
+
+Komponenten anvender ikke AI, sandbox eller C5.
+
+Permanent regressionstest: 39 tests.
+
+Tidligere commit:
+f9496bc Implement result contract feasibility
+assessment with regression tests
+
+## 2. AnalysisSpecification
+
+Fil:
+backend/roerbot_analysis_specification.py
+
+Version: 1.3-development
+
+Primære grænseflader:
+
+- prepare_analysis_specification()
+- create_analysis_specification()
+
+Ansvar:
+
+- Etablere et fælles fagligt beregningsgrundlag.
+- Samle verificerede og foreløbige kildeoplysninger.
+- Fastlægge beregningskriterier.
+- Beskrive datakvalitetsregler.
+- Fastlægge parameterkontrakt inden programgenerering.
+- Bevare resultatkontrakten.
+- Registrere antagelser og uafklarede forhold.
+- Fingerprinte specifikation og kontrakter.
+
+Aktuelle parameterværdier opbevares separat fra
+selve analysespecifikationen.
+
+AI-generering af specifikation er implementeret.
+
+Den deterministiske specifikationsvalidator
+kontrollerer strukturen, men beviser ikke den
+samlede faglige korrekthed.
+
+### Datakvalitetsregler
+
+Hver regel beskriver:
+
+- source_field
+- null_handling
+- zero_is_missing
+- reason
+- scope, når anvendelsesområdet er angivet
+
+Tilladte værdier for null_handling:
+
+- preserve_null
+- exclude_with_reason
+- block_analysis
+- not_applicable
+- unresolved
+
+Tilladte værdier for scope:
+
+- all_rows
+- conditional
+- unresolved
+
+Ældre regler uden scope accepteres fortsat,
+men må ikke automatisk generere globale filtre.
+
+Et eksplicit uafklaret scope medfører behov
+for faglig afklaring.
+
+Scope er endnu ikke obligatorisk håndhævet
+for samtlige nye AI-genererede regler.
+
+Betingede regler kræver yderligere udvikling,
+før de kan implementeres deterministisk.
+
+### Tests
+
+test_roerbot_analysis_specification.py:
+50 tests.
+
+test_roerbot_specification_planning.py:
+43 tests.
+
+## 3. AnalysisControlPlanner
+
+Fil:
+backend/roerbot_analysis_control_planner.py
+
+Version: 1.7-development
+
+Primære grænseflader:
+
+- validate_control_plan_structure()
+- validate_control_plan()
+- assess_control_candidate()
+- create_control_plan()
+- create_control_plan_from_specification()
+- evaluate_control_plan()
+
+### Adskillelse mellem struktur og gennemførlighed
+
+En strukturelt gyldig kandidat kan indeholde
+tekniske konflikter med resultatkontrakten.
+
+Strukturel godkendelse er ikke det samme som
+eksekveringsgodkendelse.
+
+Kandidattilstanden tillader derfor komplette
+beregningskandidater med tekniske konflikter.
+
+Den eksisterende strenge kontrolplanvalidator
+bevares og skal fortsat bestås inden eksekvering.
+
+### Kontrolleret strukturel revision
+
+Ved en strukturel fejl kan ControlPlanner
+foretage maksimalt én yderligere AI-forespørgsel.
+
+Revisionsgrundlaget indeholder:
+
+- Oprindelig kontekst.
+- Afvist kontrolkandidat.
+- Konkret strukturel valideringsfejl.
+
+Resultatkontraktkonflikter udløser ikke
+automatisk strukturel revision.
+
+Revisionsmekanismen har ikke adgang til
+analyseprogrammet, tidligere testfacit eller
+aktuelle analyseresultater.
+
+Revisionens faglige betydningsbevarelse er
+ikke fuldstændigt bevist.
+
+### Integration med AnalysisSpecification
+
+create_control_plan_from_specification()
+genvaliderer analysespecifikationen og
+kontrollerer dens fingerprints.
+
+Kriterier, datakvalitetsregler, antagelser
+og øvrigt fagligt grundlag videregives
+til ControlPlanner.
+
+Det separate objekt med aktuelle
+parameterværdier videregives ikke.
+
+Spørgsmålet kan dog fortsat indeholde
+konkrete parameterværdier.
+
+Specifikationen videregives gennem den
+eksisterende evidensgrænseflade og optager
+derfor én plads i evidensgrænsen.
+
+Den oprindelige AI-kandidat bevares.
+
+Den endelige tekniske vurdering baseres
+på den deterministisk afledte kandidat.
+
+### Tests
+
+test_roerbot_analysis_control_planner.py:
+32 tests.
+
+test_roerbot_control_candidate.py:
+45 tests.
+
+## 4. DataRuleCompiler
+
+Fil:
+backend/roerbot_data_rule_compiler.py
+
+Version: 1.0-development
+
+Primær grænseflade:
+compile_data_rules()
+
+Ansvar:
+
+- Implementere eksplicitte, ubetingede null-regler.
+- Bevare den oprindelige AI-kandidat.
+- Generere en separat, afledt kontrolkandidat.
+- Registrere hver transformation.
+- Genvalidere den afledte kandidat.
+- Bevare resultatkontrakt og projektion uændret.
+
+Automatisk null-filtrering kræver:
+
+    null_handling == "exclude_with_reason"
+    scope == "all_rows"
+
+Andre regler medfører ikke automatisk
+tilføjelse af globale null-filtre.
+
+Nye null-kontroller placeres før det oprindelige
+filter, som bevares som et selvstændigt deludtryk.
+
+Dette sikrer, at null-kontrollen evalueres
+inden operationer, der kræver en værdi.
+
+Eksisterende sikre null-garantier genbruges.
+
+Ved et teknisk ugyldigt filter kan compileren
+konservativt tilføje redundante null-kontroller.
+
+Gentagen kompilering er testet for idempotens.
+
+Compileren ændrer ikke Python-kode og foretager
+ingen faglige beslutninger.
+
+Ingen AI-kald, sandbox-kald eller databaseadgang.
+
+### Begrænsninger
+
+- Understøtter aktuelt enkelt-tabel-analyser.
+- Betingede regler implementeres ikke automatisk.
+- zero_is_missing implementeres ikke automatisk.
+- block_analysis implementeres ikke automatisk.
+- preserve_null medfører ikke nye filtre, men
+  compileren beviser endnu ikke, at AI har
+  undladt uberettiget filtrering.
+- Samlet faglig regeloverensstemmelse er ikke bevist.
+- Eksisterende størrelses- og dybdegrænser for
+  deklarative udtryk gælder fortsat.
+- Genbruger aktuelt den private validator
+  _validate_data_rules().
+
+Permanent regressionstest:
+test_roerbot_data_rule_compiler.py: 27 tests.
+
+## 5. Integreret kontrolproces
+
+Den følgende delproces er implementeret og testet:
+
+    AnalysisSpecification
+        |
+        v
+    AI ControlPlanner
+        |
+        v
+    DataRuleCompiler
+        |
+        v
+    ResultContractFeasibility
+        |
+        v
+    Teknisk vurdering
+
+En eventuel faglig kontraktkonflikt skal
+fortsat afklares, før processen fortsætter.
+
+Der er endnu ikke etableret en samlet
+automatisk analyseorkestrering, som forbinder
+alle komponenterne med QueryRunner,
+programgenerering, MethodReview, eksekvering
+og metodehukommelse.
+
+## 6. Funktionstest med V167310
+
+Testspørgsmålet omhandler installationer med
+strømpeforing filt, hvor den absolutte forskel
+mellem oprindelig og opmålt ledningslængde
+overstiger en parameteriseret grænseværdi.
+
+Anvendte C5-felter:
+
+- ETPROKONTROL.INSTEJER
+- ETPROKONTROL.EKSLEDLXNGDE
+- ETPROKONTROL.LEDNINGLXNGDE
+- ETPROKONTROL.POSITIONTXT
+
+Testen anvender gemt udviklingsgrundlag,
+ikke aktuelle produktionsregistreringer.
+
+Lokal reference:
+
+~/.local/state/roerbot/development/2026-12-03/
+roerbot_manual_control_candidate_epalzc6q.json
+
+Resultatkontrakten indeholder bevidst et
+obligatorisk installationsnummer, selv om
+den faglige specifikation kræver bevarelse
+af relevante installationer uden nummer.
+
+### Observeret AI-adfærd
+
+Mistral gentog ved flere forsøg en fejl,
+hvor nullable INSTEJER blev sammenlignet
+uden en forudgående null-kontrol.
+
+Forbedringer af prompten og indførelse af
+en fælles analysespecifikation forbedrede
+den faglige forståelse, men fjernede ikke
+konsekvent den tekniske fejl.
+
+DataRuleCompiler blev derfor etableret
+som en generel deterministisk løsning.
+
+Der er ikke indført særbehandling af
+V167310 eller INSTEJER i compileren.
+
+### Selvstændig compilerfunktionstest
+
+Resultat: BESTÅET.
+
+- Oprindeligt filter ugyldigt.
+- Tre eksplicitte null-kontroller tilføjet.
+- Afledt filter teknisk gyldigt.
+- Forventet NULLABILITY_CONFLICT identificeret.
+- Oprindelig kandidat bevaret.
+- Resultatkontrakt uændret.
+- Gentagen kompilering ændrer intet.
+- AI-kald: 0.
+- Sandbox-kald: 0.
+- Compilerens behandlingstid: 0,003582 sekunder.
+
+### Integreret AI-funktionstest
+
+AnalysisSpecification 1.3-development.
+ControlPlanner 1.7-development.
+DataRuleCompiler 1.0-development.
+
+Resultat: BESTÅET.
+
+- Mistral genererede en komplet kontrolkandidat.
+- Den oprindelige kandidat manglede sikker
+  null-kontrol af INSTEJER.
+- Compileren tilføjede tre indledende kontroller.
+- Afledt filter bestod typevalideringen.
+- Forventede non-null-garantier blev identificeret.
+- Konflikten omkring installationsnummer blev
+  rapporteret som NULLABILITY_CONFLICT.
+- Oprindelig AI-kandidat blev bevaret.
+- Specifikation og resultatkontrakt var uændrede.
+- Ingen automatisk eksekvering.
+- Ingen strukturel AI-revision nødvendig.
+
+Målte behandlingstider:
+
+- AI-kald: 1.
+- AI-tid: 5,475163 sekunder.
+- Compiler: 0,003503 sekunder.
+- Samlet intern tid: 5,482875 sekunder.
+- Samlet terminaltid: 6,12 sekunder.
+
+Tiderne er enkeltmålinger og ikke en generel
+ydelsesgaranti.
+
+### Produktionsdata
+
+Brugeren har ændret installationsejere på
+V167310 den 3. december 2026.
+
+Historiske analyseresultater må derfor ikke
+betragtes som aktuelt facit.
+
+Ved næste live analyse skal aktuelle C5-data
+hentes, og facit skal etableres på ny.
+
+Syntetiske regressionstests påvirkes ikke
+af ændringerne i produktionsdata.
+
+## 7. Arkitektonisk princip
+
+AI fastlægger faglige beregningsregler.
+
+Python implementerer entydige, eksplicit
+fastlagte regler deterministisk.
+
+Python foretager teknisk validering.
+
+Faglige konflikter rapporteres og afklares.
+
+Validatorer må ikke svækkes for at acceptere
+et AI-genereret resultat.
+
+Oprindelige kandidater, afledte kandidater,
+kontrakter og transformationshistorik skal
+kunne dokumenteres.
+
+## 8. Erfaringsbaseret læring
+
+Nyt prioriteret udviklingsområde.
+
+Brugeren har påpeget, at Mistral gentager
+tidligere fejl, selv om Rørbot skal være
+et lærende system.
+
+Den eksisterende KnowledgeCatalog og den
+første metodehukommelse er ikke endnu
+integreret som vedvarende teknisk og
+procesorienteret erfaringshukommelse i
+den nye analyseproces.
+
+Enkeltstående revisioner bliver derfor
+ikke automatisk til erfaringer, som
+genbruges ved senere analyser.
+
+Dette skal ændres.
+
+### Fire typer viden
+
+1. Dataviden.
+   Betydning af tabeller, felter og relationer.
+
+2. Faglig metodeviden.
+   Beregningsmetoder og faglige kriterier.
+
+3. Teknisk erfaringsviden.
+   Fejltyper, årsager, løsninger og begrænsninger.
+
+4. Procesviden.
+   Valg af arbejdsform og anvendelse af
+   deterministiske komponenter.
+
+### Ønskede egenskaber
+
+Erfaringsmekanismen skal kunne:
+
+- Registrere observerede fejl.
+- Klassificere fejlens tekniske karakter.
+- Skelne observationer fra bekræftede årsager.
+- Registrere foreslåede løsninger.
+- Registrere verificerede løsninger.
+- Dokumentere testresultater.
+- Registrere løsningens anvendelsesområde.
+- Genfinde relevante erfaringer ved nye opgaver.
+- Undgå ophobning af dubletter.
+- Beskytte verificeret viden.
+- Håndtere forældede erfaringer.
+- Måle om erfaringerne forbedrer systemets adfærd.
+
+Erfaringer skal ikke blot vedhæftes alle
+AI-prompts ukritisk.
+
+De skal anvendes selektivt, hvor de er relevante
+for den aktuelle beslutning eller opgave.
+
+Rørbot må ikke selv ændre sin Python-kode,
+svække validatorer eller ændre verificerede
+faglige regler uden godkendelse.
+
+### Første læringseksempel
+
+Observeret fejlklasse:
+
+UNGUARDED_NULLABLE_VALUE
+
+Generel erfaring:
+
+Numeriske operationer og sammenligninger af
+nullable kildefelter kræver sikre, forudgående
+non-null-garantier.
+
+Eksplicitte, ubetingede udelukkelsesregler
+kan implementeres deterministisk gennem
+DataRuleCompiler.
+
+Erfaringen må ikke begrænses til INSTEJER
+eller til et bestemt projekt.
+
+### Læring skal testes
+
+Der skal etableres særskilte tests af:
+
+- Registrering af fejl og erfaringer.
+- Genfinding af relevante erfaringer.
+- Genbrug på andre tabeller og felter.
+- Beskyttelse mod ukorrekt eller uverificeret læring.
+- Fald i gentagne fejl.
+- Antal nødvendige AI-kald.
+- Behandlingstid.
+- Bevarelse af faglig korrekthed.
+
+Dette udviklingsområde er endnu ikke implementeret.
+
+## 9. Præcist fortsættelsespunkt
+
+Næste udviklingssession skal begynde med
+arkitektur og integration for vedvarende
+erfaringsbaseret læring.
+
+Undersøg først eksisterende:
+
+- KnowledgeCatalog.
+- KnowledgeService.
+- roerbot_knowledge_tools.py.
+- roerbot_memory_writer.py.
+- roerbot_analysis_method_memory.py.
+- Eksisterende verifikations- og historikmekanismer.
+
+Fastlæg derefter hvordan tekniske fejl og
+verificerede erfaringer kan registreres,
+genfindes og anvendes uden at etablere
+unødvendige parallelle videnssystemer.
+
+Ingen nye implementeringer af læringssystemet
+er foretaget i denne session.
+
+Efter læringsarkitekturen fortsættes med:
+
+1. Faglig kontraktafklaring.
+2. Uafhængig programgenerering fra den fælles
+   analysespecifikation.
+3. Integration med MethodReview.
+4. Parameteriseret metodehukommelse.
+5. Samlet backend-orkestrering.
+6. Live accepttests med aktuelle C5-data.
+7. Integration med eksisterende Rørbot-UI.
+
+## 10. Afsluttende verificering
+
+Samlet regressionstest: 574/574 bestået.
+
+Ingen kendte fejl i den afsluttende testkørsel.
+
+Beståede regressionstests dokumenterer
+de definerede testegenskaber, men er ikke
+en garanti for fuldstændig faglig korrekthed,
+produktionssikkerhed eller fejlfri AI-adfærd.
+
+Udviklingsstatus:
+IMPLEMENTERET OG TESTET I UDVIKLINGSMILJØ.
+
+Produktionsstatus:
+IKKE GODKENDT.

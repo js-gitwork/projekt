@@ -69,7 +69,7 @@ from projektstyring.backend.roerbot_expression_type_validation import (
 )
 
 
-CONTROL_PLANNER_VERSION = "1.1-development"
+CONTROL_PLANNER_VERSION = "1.7-development"
 
 MAX_CONTROL_PLAN_FIELDS = 32
 
@@ -154,6 +154,40 @@ gt, gte, lt, lte, eq, ne
 
 Tilladte sammenligningstyper:
 decimal, string, boolean
+
+Sammenligningstyper beskriver hvordan værdier
+sammenlignes, ikke kildedatasættets datatype.
+
+- Numeriske sammenligninger anvender decimal.
+- Heltal sammenlignes også med decimal.
+- Numeriske enum-værdier sammenlignes med decimal.
+- Tekst og faglige identifikatorer anvender string.
+- Boolske værdier anvender boolean.
+
+integer, int, float, number og enum er IKKE
+gyldige comparison_type-værdier.
+
+Datasættets typer integer_or_null og
+decimal_string_or_null må aldrig anvendes
+som comparison_type.
+
+Eksempel på numerisk sammenligning af heltal:
+
+{
+    "operator": "eq",
+    "comparison_type": "decimal",
+    "left": {
+        "operator": "field",
+        "name": "CATEGORY"
+    },
+    "right": {
+        "operator": "constant",
+        "value": 2
+    }
+}
+
+Eksemplet forudsætter, at CATEGORY ikke er null.
+Nullable felter skal sikres inden sammenligning.
 
 Boolean understøtter kun eq og ne.
 
@@ -284,19 +318,24 @@ def _parameter_references(
 # VALIDERING AF KONTROLPLAN
 # ============================================================
 
-def validate_control_plan(
+def validate_control_plan_structure(
     control_plan: dict[str, Any],
     *,
     dataset_schema: dict[str, Any],
     result_contract: dict[str, Any],
     parameter_contract: dict[str, Any],
 ) -> dict[str, Any]:
-    """Validér kontrolplanens struktur og referencer.
+    """Validér kontrolkandidatens struktur og referencer.
 
-    Valideringen kontrollerer teknisk anvendelighed,
-    men fastslår ikke kontrolreglernes faglige korrekthed.
+    Kontrollerer udtryksstruktur, kildefelter,
+    resultatfelter og parameterreferencer.
+
+    Kontrollerer ikke statiske datatypekonflikter
+    eller nullability-konflikter.
+
+    En strukturelt gyldig kandidat er ikke
+    nødvendigvis egnet til eksekvering.
     """
-
     result_contract = validate_result_contract(
         result_contract
     )
@@ -461,6 +500,55 @@ def validate_control_plan(
             "deklarerede parametre."
         )
 
+    return deepcopy(control_plan)
+
+
+# ============================================================
+# STRENG KONTROLPLANVALIDERING
+# ============================================================
+
+def validate_control_plan(
+    control_plan: dict[str, Any],
+    *,
+    dataset_schema: dict[str, Any],
+    result_contract: dict[str, Any],
+    parameter_contract: dict[str, Any],
+) -> dict[str, Any]:
+    """Validér kontrolplanens tekniske anvendelighed.
+
+    Bevarer den eksisterende strenge validering.
+
+    Alle eksekveringsfunktioner skal anvende denne
+    validator og kontrollere status ready.
+
+    Strukturel validering kan ikke erstatte
+    den strenge eksekveringsvalidering.
+    """
+
+    result_contract = validate_result_contract(
+        result_contract
+    )
+
+    parameter_contract = validate_parameter_contract(
+        parameter_contract
+    )
+
+    control_plan = validate_control_plan_structure(
+        control_plan,
+        dataset_schema=dataset_schema,
+        result_contract=result_contract,
+        parameter_contract=parameter_contract,
+    )
+
+    if control_plan["status"] != "ready":
+
+        return deepcopy(control_plan)
+
+    table = control_plan["table"]
+
+    projection = control_plan["projection"]
+
+
     # --------------------------------------------------------
     # STATISK TYPE- OG NULL-VALIDERING
     # --------------------------------------------------------
@@ -518,6 +606,180 @@ def validate_control_plan(
     return deepcopy(control_plan)
 
 # ============================================================
+# VURDERING AF DEKLARATIV KONTROLKANDIDAT
+# ============================================================
+
+def assess_control_candidate(
+    *,
+    control_candidate: dict[str, Any],
+    dataset_schema: dict[str, Any],
+    result_contract: dict[str, Any],
+    parameter_contract: dict[str, Any],
+) -> dict[str, Any]:
+    """Undersøg en kontrolkandidats tekniske gennemførlighed.
+
+    Strukturelt gyldige kandidater kan indeholde
+    konflikter med resultatkontrakten.
+
+    Konflikterne rapporteres uden automatisk
+    ændring af kontrakter eller beregningsregler.
+
+    Funktionen udfører ingen beregninger og
+    giver ingen tilladelse til eksekvering.
+    """
+
+    from projektstyring.backend.roerbot_result_contract_feasibility import (
+        assess_result_contract_feasibility,
+    )
+
+    started = perf_counter()
+
+    result_contract = validate_result_contract(
+        result_contract
+    )
+
+    parameter_contract = validate_parameter_contract(
+        parameter_contract
+    )
+
+    input_basis = {
+        "control_candidate": control_candidate,
+        "dataset_schema": dataset_schema,
+        "result_contract": result_contract,
+        "parameter_contract": parameter_contract,
+    }
+
+    input_hash = fingerprint(input_basis)
+
+    # --------------------------------------------------------
+    # STRUKTUREL VALIDERING
+    # --------------------------------------------------------
+
+    candidate = validate_control_plan_structure(
+        control_candidate,
+        dataset_schema=dataset_schema,
+        result_contract=result_contract,
+        parameter_contract=parameter_contract,
+    )
+
+    candidate_hash = fingerprint(candidate)
+
+    feasibility = None
+
+    strict_validation_passed = False
+
+    # --------------------------------------------------------
+    # TEKNISK GENNEMFØRLIGHED
+    # --------------------------------------------------------
+
+    if candidate["status"] == "unsupported":
+
+        status = "unsupported"
+
+    elif candidate["status"] == "insufficient_evidence":
+
+        status = "needs_clarification"
+
+    else:
+
+        feasibility = assess_result_contract_feasibility(
+            dataset_schema=dataset_schema,
+            result_contract=result_contract,
+            parameter_contract=parameter_contract,
+            table=candidate["table"],
+            predicate=candidate["predicate"],
+            projection=candidate["projection"],
+        )
+
+        status = feasibility["status"]
+
+        # En positiv gennemførlighedsvurdering skal
+        # også kunne bestå den eksisterende strenge
+        # kontrolplanvalidator.
+        #
+        # Uoverensstemmelser mellem validatorerne
+        # må aldrig skjules.
+
+        if status == "technically_feasible":
+
+            strict_candidate = validate_control_plan(
+                candidate,
+                dataset_schema=dataset_schema,
+                result_contract=result_contract,
+                parameter_contract=parameter_contract,
+            )
+
+            if fingerprint(strict_candidate) != candidate_hash:
+
+                raise AnalysisControlPlanningError(
+                    "Den strenge validering ændrede "
+                    "kontrolkandidaten."
+                )
+
+            strict_validation_passed = True
+
+    # --------------------------------------------------------
+    # INTEGRITETSKONTROL
+    # --------------------------------------------------------
+
+    if fingerprint(input_basis) != input_hash:
+
+        raise AnalysisControlPlanningError(
+            "Vurderingen ændrede det oprindelige "
+            "beregningsgrundlag."
+        )
+
+    if fingerprint(candidate) != candidate_hash:
+
+        raise AnalysisControlPlanningError(
+            "Kontrolkandidaten blev ændret."
+        )
+
+    # --------------------------------------------------------
+    # RESULTAT OG SPORBARHED
+    # --------------------------------------------------------
+
+    return {
+        "control_planner_version": CONTROL_PLANNER_VERSION,
+        "status": status,
+        "control_candidate": deepcopy(candidate),
+        "control_candidate_fingerprint": candidate_hash,
+        "input_fingerprint": input_hash,
+        "dataset_schema_fingerprint": fingerprint(
+            dataset_schema
+        ),
+        "result_contract_fingerprint": (
+            result_contract_fingerprint(result_contract)
+        ),
+        "parameter_contract_fingerprint": (
+            parameter_contract_fingerprint(
+                parameter_contract
+            )
+        ),
+        "feasibility": deepcopy(feasibility),
+        "structure_validated": True,
+        "feasibility_assessed": feasibility is not None,
+        "strict_validation_passed": strict_validation_passed,
+        "technically_feasible": (
+            status == "technically_feasible"
+            and strict_validation_passed
+        ),
+        "candidate_modified": False,
+        "contract_modified": False,
+        "control_plan_executed": False,
+        "execution_authorized": False,
+        "business_meaning_verified": False,
+        "method_memory_allowed": False,
+        "production_security_approved": False,
+        "ai_calls": 0,
+        "sandbox_calls": 0,
+        "elapsed_seconds": round(
+            perf_counter() - started,
+            6,
+        ),
+    }
+
+# ============================================================
 # AI-BASERET KONTROLPLANLÆGNING
 # ============================================================
 
@@ -528,6 +790,7 @@ def create_control_plan(
     evidence: list[dict[str, Any]],
     result_contract: dict[str, Any],
     parameter_contract: dict[str, Any],
+    candidate_mode: bool = False,
 ) -> dict[str, Any]:
     """Generér et selvstændigt deklarativt kontrolgrundlag.
 
@@ -536,6 +799,12 @@ def create_control_plan(
     """
 
     started = perf_counter()
+
+    if type(candidate_mode) is not bool:
+
+        raise AnalysisControlPlanningError(
+            "Ugyldig indstilling for kandidattilstand."
+        )
 
     context = deepcopy(
         _prepare_context(
@@ -556,6 +825,125 @@ def create_control_plan(
     context["result_contract"] = result_contract
 
     context["parameter_contract"] = parameter_contract
+
+    planning_prompt = CONTROL_PLAN_PROMPT
+
+    if candidate_mode:
+
+        planning_prompt += """
+
+KANDIDATTILSTAND:
+
+Du udarbejder en strukturel kontrolkandidat.
+
+Python foretager efterfoelgende en selvstaendig
+teknisk gennemfoerlighedskontrol.
+
+Status ready betyder i denne sammenhaeng alene,
+at du har udarbejdet en komplet kandidat.
+
+Det betyder ikke, at kandidaten er godkendt
+til eksekvering.
+
+Bevar brugerens faglige kriterier, ogsaa hvis
+de medfoerer en konflikt med resultatkontrakten.
+
+Hvis en relevant registrering kan mangle sin
+faglige identifikation, skal den manglende
+identifikation bevares.
+
+Du maa ikke udelade relevante registreringer
+alene for at opfylde et ikke-nullable resultatfelt.
+
+Du maa ikke erstatte manglende vaerdier med
+opdigtede vaerdier eller tekniske identifikatorer.
+
+PRIORITERING I KANDIDATTILSTAND:
+
+Disse instruktioner har forrang frem for de
+generelle regler om resultatkontraktens tekniske
+anvendelighed.
+
+Skeln mellem:
+
+1. Uafklaret faglig betydning.
+2. Manglende understøttelse af beregningsformen.
+3. En teknisk konflikt med resultatkontrakten.
+
+Ved punkt 1 returneres insufficient_evidence.
+
+Ved punkt 2 returneres unsupported.
+
+Ved punkt 3 skal du returnere ready med en
+komplet deklarativ kontrolkandidat.
+
+Dette gælder også, når du med sikkerhed ved,
+at resultatkontrakten ikke kan opfyldes.
+
+Du skal beskrive den fagligt korrekte beregning,
+selv om dens resultat kan indeholde null i et
+obligatorisk resultatfelt.
+
+Du skal ikke løse selve kontraktkonflikten.
+
+Du skal fortsat implementere alle afklarede
+datakvalitetsregler og sikre filterudtrykket
+mod ugyldige numeriske operationer.
+
+Returner den fagligt korrekte kandidat.
+Python identificerer kontraktkonflikten.
+
+En teknisk kontraktkonflikt er ikke i sig selv
+en grund til at returnere insufficient_evidence.
+
+FAELLES ANALYSESPECIFIKATION:
+
+Hvis evidensen indeholder classification
+analysis_specification, beskriver denne post
+det faelles faglige beregningsgrundlag.
+
+Anvend dens criteria, data_rules og assumptions
+ved udarbejdelsen af kontrolkandidaten.
+
+Datakvalitetsregler skal omsaettes til konkrete
+deklarative udtryk, hvor det er relevant.
+
+For hvert nullable kildefelt skal du kontrollere:
+
+1. Hvilken faglig null-regel er angivet?
+2. Anvendes feltet i numeriske operationer?
+3. Er null-kontrollen placeret inden operationen?
+
+En eksplicit regel om udeladelse ved null kan
+implementeres med:
+
+{
+    "operator": "not",
+    "operand": {
+        "operator": "is_null",
+        "operand": {
+            "operator": "field",
+            "name": "FIELD_NAME"
+        }
+    }
+}
+
+Ved logisk and skal null-kontrollen placeres
+foer den operation, som kraever en vaerdi.
+
+En regel om preserve_null maa ikke omsaettes
+til et filter, som udelader relevante raekker.
+
+Indfoer ikke globale udelukkelsesregler, hvis
+den faglige regel kun gaelder betinget.
+
+Hvis en datakvalitetsregel ikke kan implementeres
+med de understøttede udtryk, skal konflikten
+beskrives som et uafklaret forhold.
+
+Returner det eksisterende kontrolplanformat.
+
+"""
 
     # --------------------------------------------------------
     # AFVIS IKKE-UNDERSTØTTEDE ANALYSEFORMER UDEN AI-KALD
@@ -590,11 +978,191 @@ def create_control_plan(
     else:
 
         response, metadata = _request_json(
-            prompt=CONTROL_PLAN_PROMPT,
+            prompt=planning_prompt,
             payload=context,
             max_tokens=6000,
         )
 
+    # --------------------------------------------------------
+    # STRUKTUREL KANDIDATVURDERING
+    # --------------------------------------------------------
+    #
+    # Højst ét revisionsforsøg ved strukturelle fejl.
+    #
+    # Gennemførlighedskonflikter må ikke udløse
+    # automatisk revision af kontrolreglerne.
+
+    if candidate_mode:
+
+        first_attempt = deepcopy(metadata)
+
+        revision_attempted = False
+
+        validation_errors = []
+
+        original_context_hash = fingerprint(context)
+
+        # ----------------------------------------------------
+        # STRUKTUREL VALIDERING
+        # ----------------------------------------------------
+
+        try:
+
+            candidate = validate_control_plan_structure(
+                response,
+                dataset_schema=dataset_schema,
+                result_contract=result_contract,
+                parameter_contract=parameter_contract,
+            )
+
+        except AnalysisControlPlanningError as error:
+
+            validation_errors.append(str(error))
+
+            if metadata.get("ai_calls", 0) != 1:
+
+                raise
+
+            revision_attempted = True
+
+            revision_context = {
+                "original_context": deepcopy(context),
+                "rejected_control_candidate": deepcopy(
+                    response
+                ),
+                "structural_validation_error": str(error),
+            }
+
+            revision_prompt = (
+                planning_prompt
+                + """
+
+KONTROLLERET STRUKTUREL REVISION:
+
+Din tidligere kontrolkandidat er blevet afvist
+af Pythons strukturelle validator.
+
+Du modtager:
+
+- Den oprindelige faglige kontekst.
+- Den afviste kontrolkandidat.
+- Den konkrete strukturelle valideringsfejl.
+
+Ret kandidatens strukturelle fejl.
+
+Kontrollér alle udtryk for:
+
+- Gyldige operatorer.
+- Korrekt antal operander.
+- Korrekte udtryksfelter.
+- Tilladte sammenligningstyper.
+- Eksisterende kildefelter.
+- Eksisterende parameterreferencer.
+- Komplette resultatprojektioner.
+
+Numeriske sammenligninger anvender decimal,
+også ved heltal og numeriske enum-værdier.
+
+Du må ikke:
+
+- Ændre brugerens faglige kriterier.
+- Ændre resultatkontrakten.
+- Ændre parameterkontrakten.
+- Indføre nye faglige filterregler.
+- Udelade relevante registreringer.
+- Opfinde kildefelter eller værdier.
+- Fjerne en potentiel kontraktkonflikt gennem
+  ændring af det faglige informationsbehov.
+
+Formålet er alene at gøre kandidaten strukturelt
+gyldig, så Python efterfølgende kan undersøge
+dens tekniske gennemførlighed.
+
+Returnér den komplette kontrolkandidat i det
+oprindeligt deklarerede JSON-format.
+
+"""
+            )
+
+            response, revision_metadata = _request_json(
+                prompt=revision_prompt,
+                payload=revision_context,
+                max_tokens=6000,
+            )
+
+            metadata = {
+                "ai_calls": (
+                    first_attempt.get("ai_calls", 0)
+                    + revision_metadata.get("ai_calls", 0)
+                ),
+                "ai_seconds": round(
+                    first_attempt.get("ai_seconds", 0)
+                    + revision_metadata.get("ai_seconds", 0),
+                    6,
+                ),
+                "first_attempt": first_attempt,
+                "revision_attempt": revision_metadata,
+            }
+
+            try:
+
+                candidate = validate_control_plan_structure(
+                    response,
+                    dataset_schema=dataset_schema,
+                    result_contract=result_contract,
+                    parameter_contract=parameter_contract,
+                )
+
+            except AnalysisControlPlanningError as revision_error:
+
+                raise AnalysisControlPlanningError(
+                    "Kontrolkandidaten blev afvist efter "
+                    "ét strukturelt revisionsforsøg. "
+                    f"Første fejl: {error}. "
+                    f"Revisionsfejl: {revision_error}."
+                ) from revision_error
+
+        # ----------------------------------------------------
+        # TEKNISK GENNEMFØRLIGHED
+        # ----------------------------------------------------
+        #
+        # Bevidst placeret uden for revisionens
+        # try/except-blok.
+        #
+        # En kontraktkonflikt skal rapporteres.
+        # Den må aldrig udløse strukturel revision.
+
+        assessment = assess_control_candidate(
+            control_candidate=candidate,
+            dataset_schema=dataset_schema,
+            result_contract=result_contract,
+            parameter_contract=parameter_contract,
+        )
+
+        if fingerprint(context) != original_context_hash:
+
+            raise AnalysisControlPlanningError(
+                "Den oprindelige kontrolkontekst "
+                "er blevet ændret."
+            )
+
+        return {
+            **assessment,
+            "candidate_mode": True,
+            "context_fingerprint": original_context_hash,
+            "metadata": deepcopy(metadata),
+            "ai_calls": metadata.get("ai_calls", 0),
+            "revision_attempted": revision_attempted,
+            "validation_errors": validation_errors,
+            "revision_scope": "structure_only",
+            "program_visible_to_control_planner": False,
+            "previous_expectations_visible": False,
+            "actual_results_visible": False,
+            "elapsed_seconds": round(
+                perf_counter() - started,
+                6,
+            ),
+        }
     # --------------------------------------------------------
     # VALIDERING OG KONTROLLERET REVISION
     # --------------------------------------------------------
@@ -946,4 +1514,459 @@ def evaluate_control_plan(
         "business_meaning_verified": False,
         "method_memory_allowed": False,
         "production_security_approved": False,
+    }
+
+# ============================================================
+# KONTROLPLANLAEGNING FRA FAELLES ANALYSESPECIFIKATION
+# ============================================================
+
+def create_control_plan_from_specification(
+    *,
+    specification_result: dict[str, Any],
+) -> dict[str, Any]:
+    """Generer en kontrolkandidat fra et faelles fagligt grundlag.
+
+    Ansvar:
+        Kontrollere specifikationens integritet.
+        Genbruge eksisterende faglige kriterier.
+        Videregive eksplicitte datakvalitetsregler.
+        Genbruge ControlPlanners kandidattilstand.
+
+    Begraensninger:
+        Ingen automatisk kontraktaendring.
+        Ingen automatisk faglig godkendelse.
+        Ingen eksekvering.
+        Ingen adgang til analyseprogram eller testfacit.
+    """
+
+    from projektstyring.backend.roerbot_analysis_specification import (
+        prepare_analysis_specification,
+        SPECIFICATION_VERSION,
+    )
+
+    started = perf_counter()
+
+    # --------------------------------------------------------
+    # VALIDÉR SPECIFIKATIONENS STATUS
+    # --------------------------------------------------------
+
+    if not isinstance(specification_result, dict):
+
+        raise AnalysisControlPlanningError(
+            "Ugyldigt analysespecifikationsgrundlag."
+        )
+
+    original_hash = fingerprint(
+        specification_result
+    )
+
+    if specification_result.get("status") != "prepared":
+
+        raise AnalysisControlPlanningError(
+            "Analysespecifikationen er ikke afklaret."
+        )
+
+    if specification_result.get("structure_validated") is not True:
+
+        raise AnalysisControlPlanningError(
+            "Analysespecifikationen er ikke "
+            "strukturelt valideret."
+        )
+
+    specification = deepcopy(
+        specification_result.get("specification")
+    )
+
+    if not isinstance(specification, dict):
+
+        raise AnalysisControlPlanningError(
+            "Analysespecifikationen mangler."
+        )
+
+    if (
+        specification.get("version")
+        != SPECIFICATION_VERSION
+    ):
+
+        raise AnalysisControlPlanningError(
+            "Ikke-understoettet specifikationsversion."
+        )
+
+    specification_hash = fingerprint(
+        specification
+    )
+
+    if (
+        specification_result.get(
+            "specification_fingerprint"
+        )
+        != specification_hash
+    ):
+
+        raise AnalysisControlPlanningError(
+            "Analysespecifikationens fingerprint "
+            "stemmer ikke."
+        )
+
+    if (
+        specification.get("unresolved") != []
+        or specification_result.get("unresolved") != []
+    ):
+
+        raise AnalysisControlPlanningError(
+            "Analysespecifikationen indeholder "
+            "uafklarede forhold."
+        )
+
+    # --------------------------------------------------------
+    # GENVALIDÉR DET FAGLIGE GRUNDLAG
+    # --------------------------------------------------------
+    #
+    # Genbrug den eksisterende deterministiske
+    # specifikationsvalidator.
+    #
+    # Et fingerprint kan ikke alene bevise,
+    # at en specifikation er gyldig.
+
+    question = specification["question"]
+
+    result_contract = validate_result_contract(
+        specification["result_contract"]
+    )
+
+    parameter_contract = validate_parameter_contract(
+        specification["parameter_contract"]
+    )
+
+    dataset_schema = deepcopy(
+        specification["dataset_schema"]
+    )
+
+    result_hash = result_contract_fingerprint(
+        result_contract
+    )
+
+    parameter_hash = parameter_contract_fingerprint(
+        parameter_contract
+    )
+
+    schema_hash = fingerprint(
+        dataset_schema
+    )
+
+    expected_fingerprints = {
+        "result_contract_fingerprint": result_hash,
+        "parameter_contract_fingerprint": parameter_hash,
+        "dataset_schema_fingerprint": schema_hash,
+    }
+
+    for key, expected in expected_fingerprints.items():
+
+        if specification_result.get(key) != expected:
+
+            raise AnalysisControlPlanningError(
+                "Inkonsistent analysespecifikation: "
+                + key
+            )
+
+    reconstructed_binding = {
+        "project_id": specification["project_id"],
+        "question": question,
+        "goal": specification["goal"],
+        "operations": deepcopy(
+            specification["source_operations"]
+        ),
+        "unresolved": [],
+        "result_contract": deepcopy(
+            result_contract
+        ),
+        "result_contract_fingerprint": result_hash,
+    }
+
+    reconstructed_dataset = {
+        "project_id": specification["project_id"],
+        "dataset_schema": deepcopy(
+            dataset_schema
+        ),
+        "evidence": deepcopy(
+            specification["evidence"]
+        ),
+        "caveats": deepcopy(
+            specification["caveats"]
+        ),
+        "unresolved": [],
+    }
+
+    revalidated = prepare_analysis_specification(
+        question=question,
+        binding_plan=reconstructed_binding,
+        prepared_dataset=reconstructed_dataset,
+        parameter_contract=parameter_contract,
+        parameters=deepcopy(
+            specification_result.get("parameters")
+        ),
+        criteria=deepcopy(
+            specification["criteria"]
+        ),
+        data_rules=deepcopy(
+            specification["data_rules"]
+        ),
+        assumptions=deepcopy(
+            specification["assumptions"]
+        ),
+        unresolved=[],
+    )
+
+    if (
+        revalidated["status"] != "prepared"
+        or revalidated["specification_fingerprint"]
+        != specification_hash
+        or revalidated["parameters_fingerprint"]
+        != specification_result.get(
+            "parameters_fingerprint"
+        )
+    ):
+
+        raise AnalysisControlPlanningError(
+            "Analysespecifikationen kunne ikke "
+            "genvalideres."
+        )
+
+    # --------------------------------------------------------
+    # FAGLIG KONTEKST TIL CONTROLPLANNER
+    # --------------------------------------------------------
+    #
+    # Kun det faglige grundlag videregives.
+    #
+    # Det separate objekt med aktuelle
+    # parametervaerdier videregives ikke.
+    #
+    # Brugerens oprindelige spoergsmaal kan fortsat
+    # indeholde konkrete vaerdier.
+
+    evidence = deepcopy(
+        specification["evidence"]
+    )
+
+    if len(evidence) >= 50:
+
+        raise AnalysisControlPlanningError(
+            "Der er ikke plads til analysespecifikationen "
+            "inden for evidensgraensen."
+        )
+
+    evidence.append({
+        "classification": "analysis_specification",
+        "specification_fingerprint": specification_hash,
+        "goal": specification["goal"],
+        "source_operations": deepcopy(
+            specification["source_operations"]
+        ),
+        "criteria": deepcopy(
+            specification["criteria"]
+        ),
+        "data_rules": deepcopy(
+            specification["data_rules"]
+        ),
+        "assumptions": deepcopy(
+            specification["assumptions"]
+        ),
+        "caveats": deepcopy(
+            specification["caveats"]
+        ),
+        "business_meaning_verified": False,
+    })
+
+    # --------------------------------------------------------
+    # GENERÉR KONTROLKANDIDAT
+    # --------------------------------------------------------
+
+    candidate_result = create_control_plan(
+        question=question,
+        dataset_schema=dataset_schema,
+        evidence=evidence,
+        result_contract=result_contract,
+        parameter_contract=parameter_contract,
+        candidate_mode=True,
+    )
+
+    # --------------------------------------------------------
+    # KONTROLLÉR KANDIDATENS GRUNDLAG
+    # --------------------------------------------------------
+
+    for key, expected in expected_fingerprints.items():
+
+        if candidate_result.get(key) != expected:
+
+            raise AnalysisControlPlanningError(
+                "Kontrolkandidaten afviger fra "
+                "analysespecifikationens grundlag: "
+                + key
+            )
+
+    if candidate_result.get("candidate_mode") is not True:
+
+        raise AnalysisControlPlanningError(
+            "Kontrolplanlaegningen anvendte ikke "
+            "kandidattilstand."
+        )
+
+    if fingerprint(specification_result) != original_hash:
+
+        raise AnalysisControlPlanningError(
+            "Den oprindelige analysespecifikation "
+            "blev aendret."
+        )
+
+    # --------------------------------------------------------
+    # DETERMINISTISK IMPLEMENTERING AF DATAREGLER
+    # --------------------------------------------------------
+
+    from projektstyring.backend.roerbot_data_rule_compiler import (
+        compile_data_rules,
+    )
+
+    compilation = compile_data_rules(
+        control_candidate=deepcopy(
+            candidate_result["control_candidate"]
+        ),
+        dataset_schema=dataset_schema,
+        result_contract=result_contract,
+        parameter_contract=parameter_contract,
+        data_rules=deepcopy(
+            specification["data_rules"]
+        ),
+    )
+
+    derived_assessment = compilation[
+        "derived_assessment"
+    ]
+
+    # --------------------------------------------------------
+    # KONTROLLÉR COMPILERENS GRUNDLAG
+    # --------------------------------------------------------
+
+    if compilation[
+        "original_control_candidate_fingerprint"
+    ] != candidate_result[
+        "control_candidate_fingerprint"
+    ]:
+
+        raise AnalysisControlPlanningError(
+            "Compileren modtog ikke den "
+            "oprindelige kontrolkandidat."
+        )
+
+    for key, expected in expected_fingerprints.items():
+
+        if derived_assessment.get(key) != expected:
+
+            raise AnalysisControlPlanningError(
+                "Den afledte kontrolkandidat "
+                "afviger fra beregningsgrundlaget: "
+                + key
+            )
+
+    if compilation["ai_calls"] != 0:
+
+        raise AnalysisControlPlanningError(
+            "Datakvalitetskompilering maa ikke "
+            "anvende AI."
+        )
+
+    if compilation["sandbox_calls"] != 0:
+
+        raise AnalysisControlPlanningError(
+            "Datakvalitetskompilering maa ikke "
+            "anvende sandbox."
+        )
+
+    if compilation["contract_modified"] is not False:
+
+        raise AnalysisControlPlanningError(
+            "Datakvalitetskompileringen "
+            "aendrede resultatkontrakten."
+        )
+
+    if compilation["execution_authorized"] is not False:
+
+        raise AnalysisControlPlanningError(
+            "Datakvalitetskompileringen "
+            "gav eksekveringstilladelse."
+        )
+
+    if fingerprint(specification_result) != original_hash:
+
+        raise AnalysisControlPlanningError(
+            "Datakvalitetskompileringen aendrede "
+            "den oprindelige analysespecifikation."
+        )
+
+    # --------------------------------------------------------
+    # RESULTAT OG SPORBARHED
+    # --------------------------------------------------------
+
+    return {
+        **candidate_result,
+
+        # Den endelige tekniske vurdering baseres
+        # paa den deterministisk afledte kandidat.
+
+        **derived_assessment,
+
+        # Bevar metadata fra AI-planlaegningen.
+
+        "ai_calls": candidate_result["ai_calls"],
+        "sandbox_calls": 0,
+
+        # Bevar den oprindelige AI-kandidat.
+
+        "original_ai_control_candidate": deepcopy(
+            candidate_result["control_candidate"]
+        ),
+        "original_ai_control_candidate_fingerprint": (
+            candidate_result[
+                "control_candidate_fingerprint"
+            ]
+        ),
+        "original_ai_assessment": deepcopy(
+            candidate_result["feasibility"]
+        ),
+
+        # Dokumenter den deterministiske afledning.
+
+        "data_rule_compilation": deepcopy(
+            compilation
+        ),
+        "data_rule_compiler_applied": True,
+        "data_rule_compiler_ai_calls": 0,
+        "data_rule_transformation_count": (
+            compilation["transformation_count"]
+        ),
+        "derived_candidate_changed": (
+            compilation["derived_candidate_changed"]
+        ),
+
+        # Specifikationens sporbarhed.
+
+        "specification_used": True,
+        "specification_revalidated": True,
+        "specification_fingerprint": specification_hash,
+        "specification_input_fingerprint": original_hash,
+        "parameter_values_object_forwarded": False,
+        "data_rules_forwarded": True,
+
+        # Ingen automatisk faglig godkendelse.
+
+        "data_rule_compliance_verified": False,
+        "specification_semantics_verified": False,
+        "execution_authorized": False,
+        "business_meaning_verified": False,
+        "method_memory_allowed": False,
+        "production_security_approved": False,
+
+        "elapsed_seconds": round(
+            perf_counter() - started,
+            6,
+        ),
     }

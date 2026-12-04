@@ -297,9 +297,11 @@ def validate_expression(
                 "boolean",
             ):
                 raise ExpressionEvaluationError(
-                    "Ukendt sammenligningstype."
+                    "Ukendt sammenligningstype: "
+                    + repr(comparison_type)
+                    + ". Tilladte sammenligningstyper: "
+                    "decimal, string og boolean."
                 )
-
             if (
                 comparison_type == "boolean"
                 and operator not in ("eq", "ne")
