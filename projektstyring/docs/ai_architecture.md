@@ -1629,3 +1629,206 @@ Ingen for tidlig integration i brugerfladen.
 
 Udviklingen fortsaetter fra backend med
 370 bestaaede permanente regressionstests.
+
+---
+
+# Supplerende udviklingsetape 2026-12-04
+
+## ResultContractFeasibility
+
+Fil:
+backend/roerbot_result_contract_feasibility.py
+
+Version: 1.0-development
+
+Offentlig graenseflade:
+
+assess_result_contract_feasibility()
+
+Argumenter:
+
+- dataset_schema
+- result_contract
+- parameter_contract
+- table
+- predicate
+- projection
+
+### Ansvar
+
+- Kontrollere resultatkontraktens tekniske
+  gennemfoerlighed.
+- Genbruge eksisterende deklarative udtryk.
+- Genbruge ExpressionTypeValidation.
+- Kontrollere filterudtrykkets datatype.
+- Udlede non-null-garantier fra filterudtrykket.
+- Kontrollere projektionernes fuldstaendighed.
+- Identificere nullable-konflikter.
+- Identificere datatypekonflikter.
+- Rapportere flere samtidige feltkonflikter.
+- Dokumentere beregningsgrundlagets fingerprints.
+
+Ingen AI-kald.
+Ingen databaseadgang.
+Ingen sandbox-eksekvering.
+
+### Arkitekturprincipper
+
+ResultContract kontrollerer kontraktens struktur.
+
+ResultContractFeasibility kontrollerer kontraktens
+tekniske gennemfoerlighed i forhold til konkrete
+deklarative beregningsregler og kildedatatyper.
+
+De to ansvarsomraader holdes adskilt.
+
+Gennemfoerlighedskontrollen maa aldrig automatisk
+aendre resultatkontrakten, filterreglerne eller
+resultatprojektionerne.
+
+Teknisk gennemfoerlighed er ikke det samme som
+faglig korrekthed.
+
+En relevant installation maa eksempelvis ikke
+udelades alene for at undgaa en konflikt med
+et obligatorisk identifikationsfelt.
+
+### Statusvaerdier
+
+technically_feasible:
+    Ingen identificerede tekniske konflikter
+    inden for komponentens nuvaerende omfang.
+
+needs_clarification:
+    En eller flere konflikter kraever afklaring.
+
+unsupported:
+    Analysetypen ligger uden for komponentens
+    nuvaerende understøttelse.
+
+### Funktionstest
+
+Anvendte den tidligere bevarede parameteriserede
+metodekandidat og manuelt udarbejdede kontrolplan.
+
+Tre varianter:
+
+1. Oprindelig resultatkontrakt med obligatorisk
+   installationsnummer.
+
+   Resultat: needs_clarification.
+
+2. Justeret resultatkontrakt med nullable
+   installationsnummer.
+
+   Resultat: technically_feasible.
+
+3. Oprindelig resultatkontrakt med ekstra
+   non-null-filter paa installationsnummer.
+
+   Resultat: technically_feasible.
+
+Den tredje variant demonstrerer forskellen mellem
+teknisk gennemfoerlighed og faglig korrekthed.
+
+Et ekstra filter kan goere kontrakten teknisk
+gennemfoerlig, men samtidig skjule relevante
+datakvalitetsproblemer.
+
+Ingen automatisk faglig godkendelse.
+
+### Permanente regressionstests
+
+Fil:
+tests/test_roerbot_result_contract_feasibility.py
+
+Nullability og datagarantier:              10
+Datatyper og projektioner:                   9
+Filtervalidering:                            5
+Understoettede resultattyper:                3
+Ugyldigt inputgrundlag:                      4
+Integritet og uafhaengighed:                 8
+
+Samlet:                                     39
+
+Resultat: 39/39 BESTAAET.
+
+Eksekveringstid: 0.014 sekunder.
+
+### Samlet regressionstest
+
+Tidligere regressionstests:                370
+ResultContractFeasibility:                  39
+
+Samlet:                                    409
+
+Resultat: 409/409 BESTAAET.
+
+### Kendte begraensninger
+
+Komponenten understoetter i denne version:
+
+- Raekkeorienterede records-resultater.
+- En valgt kildetabel.
+- Deklarative filterudtryk.
+- Deklarative resultatprojektioner.
+- Parameterbaserede udtryk.
+
+Foelgende er endnu ikke implementeret:
+
+- Generelle joins.
+- Aggregeringer.
+- Scalar-, record- og grouped-analyser.
+- Faglig vurdering af filterregler.
+- Systematisk kontrol af enheder.
+- Fuldstaendig kontrol af numeriske domaener.
+- Automatisk generering af beregningsbeskrivelser.
+- Automatisk kontraktrevision.
+
+En teknisk gennemfoerlig kontrakt er ikke bevis
+for, at alle mulige beregninger kan gennemfoeres.
+
+Eksempelvis kan division med nul fortsat kraeve
+saerskilt kontrol.
+
+Komponenten er endnu ikke integreret i QueryRunner,
+AnalysisPlanner eller MethodReview.
+
+Der er ingen automatisk metodegodkendelse,
+permanent indlaering eller produktionsgodkendelse.
+
+
+## Opdateret fortsaettelsespunkt
+
+Naeste udviklingssession begynder med etablering
+af den deklarative beregningsbeskrivelse inden
+generering af analyseprogrammet.
+
+Undersoeg foerst, hvordan eksisterende bindinger,
+evidens, ControlPlanner og resultatkontrakter
+kan genbruges.
+
+Undgaa parallelle beskrivelser af de samme
+faglige beregningsregler.
+
+Den fremtidige gennemfoerlighedskontrol placeres
+efter prepare_analysis_dataset_schema() og inden
+create_analysis_program() i plan_general_analysis().
+
+Integration maa ikke indfoere skjult fallback
+eller automatisk aendre faglige kontrakter.
+
+Prioriteret raekkefoelge:
+
+1. Deklarativ beregningsbeskrivelse.
+2. Faglig vurdering af kontraktens gennemfoerlighed.
+3. Kontrolleret afklaring af kontraktkonflikter.
+4. Automatisk generering af gyldige kontrolplaner.
+5. Integration i QueryRunner og MethodReview.
+6. Kontrolleret revision af analyseprogrammer.
+7. Parameterbaseret metodehukommelse.
+8. Genanvendelse paa tvaers af projekter.
+9. Samlet backend-orkestrering.
+
+Udviklingen fortsaetter fra backend med
+409 bestaaede permanente regressionstests.
