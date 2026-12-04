@@ -1071,3 +1071,561 @@ Delvist og fuldt færdige installationer skal adskilles.
 
 Undlad at skifte fokus til brugergrænsefladeintegration,
 før analysebackendens kvalitetssikring er på plads.
+
+---
+
+# Udviklingsstatus 2026-12-04
+
+## Overordnet udviklingsmaal
+
+Etablering af uafhaengig deterministisk kontrol af
+AI-genererede analyseprogrammer og testfacit.
+
+AI anvendes til faglig fortolkning, metodeudvikling,
+undersoegelse og fejldiagnose.
+
+Deterministiske komponenter anvendes til beregning,
+kontraktvalidering, integritetskontrol og reproducerbarhed.
+
+Bestaaede tekniske tests er ikke i sig selv en
+faglig godkendelse af en analysemetode.
+
+
+## 1. Modelkompetencetest
+
+Mistral blev testet direkte med en konkret faglig
+opgave og et CSV-datagrundlag med 38 installationer.
+
+Ingen systemprompt, specialiserede vaerktoejer eller
+efterbehandling af modellens svar.
+
+Tre uafhaengige forsoeg:
+
+- Forsoeg 1: 26/26, 3.973 sekunder.
+- Forsoeg 2: 26/26, 3.650 sekunder.
+- Forsoeg 3: 26/26, 3.688 sekunder.
+
+Gennemsnitlig svartid: cirka 3.77 sekunder.
+
+Modellen identificerede korrekt installationerne:
+
+4, 13, 17, 29, 51 og 139.
+
+Installationsreferencer, adresser, tegningsreferencer
+og broendnumre blev bevaret korrekt.
+
+Konklusion:
+
+Testen giver ikke grundlag for at udskifte modellen
+paa nuvaerende tidspunkt.
+
+Den demonstrerer kompetence inden for den konkrete
+opgave, men er ikke en generel modelgodkendelse.
+
+Fremtidige modelskift skal vurderes gennem et
+modeluafhaengigt kompetence- og regressionstestkatalog.
+
+
+## 2. ExpressionTypeValidation
+
+Fil:
+backend/roerbot_expression_type_validation.py
+
+Version: 1.1-development
+
+Ansvar:
+
+- Statisk typekontrol af deklarative udtryk.
+- Kontrol af nullable felter.
+- Kontrol af numeriske og logiske operationer.
+- Kontrol af short-circuit-evaluering.
+- Udledning af non-null-garantier.
+- Kontrol af projektioner mod resultatkontrakten.
+- Struktureret fejlfeedback til kontrolplanlaegning.
+
+Permanente regressionstests:
+
+tests/test_roerbot_expression_type_validation.py
+
+39/39 bestaaet.
+
+
+## 3. AnalysisControlPlanner
+
+Fil:
+backend/roerbot_analysis_control_planner.py
+
+Version: 1.1-development
+
+Ansvar:
+
+- Generering af deklarative kontrolplaner.
+- Strukturel validering af kontrolplaner.
+- Statisk typevalidering.
+- Kontrol af felt- og parameterreferencer.
+- Deterministisk evaluering af kontroludtryk.
+- Normalisering gennem resultatkontrakten.
+- Dokumentation af beregningsgrundlag og fingerprints.
+
+Kontrolplanlaeggeren maa ikke modtage analyseprogrammets
+kode, tidligere testfacit eller faktiske analyseresultater.
+
+Kontrolberegningen foretager ingen AI-kald.
+
+Nuvaerende understøttelse:
+
+- En datatabel.
+- Filtrering af individuelle raekker.
+- Deklarative projektioner.
+- Parameterbaserede beregningsregler.
+- Records-resultatkontrakter uden gruppering.
+
+Generelle joins og aggregeringer er endnu ikke
+implementeret i kontrolplanlaeggeren.
+
+Permanente regressionstests:
+
+tests/test_roerbot_analysis_control_planner.py
+
+32/32 bestaaet.
+
+
+## 4. MethodValidation
+
+Fil:
+backend/roerbot_analysis_method_validation.py
+
+Version: 1.3-development
+
+
+### prepare_control_expectations()
+
+Ny selvstaendig hjaelpefunktion.
+
+Graenseflade:
+
+- test_cases
+- control_plan
+- dataset_schema
+- result_contract
+- parameter_contract
+
+Ansvar:
+
+- Validere oprindeligt testgrundlag.
+- Validere kontrolplan og kontrakter.
+- Beregne samtlige forventede resultater deterministisk.
+- Kontrollere beregningernes metadata og fingerprints.
+- Dokumentere oprindelige og deterministiske testfacit.
+- Etablere en separat effektiv testpakke.
+- Kontrollere parameterdaekning.
+- Sikre at kun forventede resultater aendres.
+
+Ingen AI-kald eller sandbox-eksekveringer.
+
+Det oprindelige testgrundlag bevares uaendret.
+
+
+### validate_analysis_method()
+
+Graensefladen er udvidet med:
+
+- control_plan
+- dataset_schema
+
+Begge argumenter er valgfrie af hensyn til
+bagudkompatibilitet.
+
+Ved anvendelse af en kontrolplan skal samtlige
+kontrolberegninger gennemfoeres inden den foerste
+sandbox-eksekvering.
+
+Ugyldigt kontrolgrundlag eller fejlet kontrolberegning
+skal afbryde valideringen.
+
+Ingen skjult fallback til tidligere AI-genererede facit.
+
+Den eksisterende sandbox- og reproducerbarhedslogik
+genbruges.
+
+Valideringsrapporten dokumenterer:
+
+- Oprindeligt testgrundlag.
+- Effektivt deterministisk testgrundlag.
+- Begge testpakkers fingerprints.
+- Kontrolplanens fingerprint.
+- Antal afvigende testfacit.
+- Faktiske analyseresultater.
+- Bestaaede og fejlede tests.
+- Reproducerbarhed.
+- Eksekveringstid.
+
+Permanent metodeindlaering er fortsat blokeret.
+
+
+### Funktionstest
+
+Anvendte den tidligere bevarede parameteriserede
+metodekandidat og den manuelt udarbejdede kontrolplan.
+
+Resultat:
+
+- 9 testcases.
+- 9 bestaaede.
+- 0 fejlede.
+- 6 overensstemmende testfacit.
+- 3 afvigende oprindelige testfacit.
+- 18 sandbox-eksekveringer.
+- 0 AI-kald.
+- Kontrolberegning: 0.014067 sekunder.
+- Intern metodevalidering: 0.593518 sekunder.
+- Samlet terminaltid: 1.18 sekunder.
+
+Begge kandidatfiler bevaret uaendret.
+
+Permanente regressionstests:
+
+tests/test_roerbot_control_integration.py
+
+19/19 bestaaet.
+
+
+## 5. MethodRevision
+
+Fil:
+backend/roerbot_analysis_method_revision.py
+
+Version: 1.2-development
+
+
+### _resolve_revision_test_basis()
+
+Ansvar:
+
+- Identificere oprindeligt eller deterministisk
+  revisionsgrundlag.
+- Kontrollere testdesignets fingerprint.
+- Kontrollere det effektive testgrundlags fingerprint.
+- Kontrollere sammenhaeng mellem testdata, parametre,
+  kontrakter og dokumenterede testfacit.
+- Kontrollere optaelling af afvigende testfacit.
+- Afvise inkonsistent eller ufuldstaendigt grundlag.
+
+Funktionen kontrollerer intern konsistens.
+
+Den genberegner ikke selv kontrolplanens resultater
+og udgoer ikke en kryptografisk autenticitetsgaranti.
+
+
+### prepare_revision_context()
+
+Understoetter nu revisionsgrundlag fra baade:
+
+- Oprindelige AI-genererede testfacit.
+- Deterministisk beregnede testfacit.
+
+Ved deterministisk validering anvendes den effektive
+testpakke som grundlag for fejldiagnosen.
+
+Oprindelige og effektive fingerprints bevares.
+
+
+### diagnose_analysis_method_failure()
+
+AI-baseret fejldiagnose er fortsat tilladt.
+
+Diagnosen modtager det effektive deterministiske
+testgrundlag, naar dette er anvendt.
+
+Diagnoserapporten dokumenterer nu baade det
+oprindelige og effektive testgrundlags fingerprints.
+
+Diagnosen er et revisionsforslag, ikke en godkendelse.
+
+Ingen automatisk aendring af analyseprogram,
+kontrolplan eller faglige kontrakter.
+
+
+### recalculate_test_expectations()
+
+Den eksisterende AI-baserede genberegning bevares
+af hensyn til bagudkompatibilitet.
+
+AI-baseret genberegning af allerede deterministisk
+beregnede testfacit er eksplicit blokeret.
+
+Ved afvigelser skal analyseprogrammet og det
+faglige kontrolgrundlag undersoeges.
+
+Kontrolfacit maa ikke tilpasses alene for at
+faa et analyseprogram til at bestaa.
+
+
+### Funktionstest med fejlbehaeftet analyseprogram
+
+Analyseprogrammet blev midlertidigt erstattet
+med et program, som altid returnerer en tom liste.
+
+Resultat:
+
+- 5 bestaaede analysetests.
+- 4 fejlede analysetests.
+- 3 oprindelige afvigende testfacit.
+- Deterministisk revisionsgrundlag accepteret.
+- Alle fire fejlede tests identificeret.
+- AI-genberegning blokeret.
+- 0 AI-kald.
+- Samlet terminaltid: 1.10 sekunder.
+- Oprindelige kandidatfiler uaendret.
+
+En tidligere fejlplacering af beskyttelseslogikken
+blev identificeret og rettet under udviklingen.
+
+Permanente tests sikrer nu baade tilladt AI-diagnose
+og blokeret AI-genberegning.
+
+Permanente regressionstests:
+
+tests/test_roerbot_control_revision.py
+
+31/31 bestaaet.
+
+
+## 6. Deterministisk revision af tidligere AI-facit
+
+Ny funktion i MethodRevision:
+
+recalculate_test_expectations_deterministically()
+
+Graenseflade:
+
+- question
+- dataset_schema
+- evidence
+- program
+- review
+- control_plan
+
+Ansvar:
+
+- Validere det oprindelige revisionsgrundlag.
+- Genbruge prepare_control_expectations().
+- Genberegne samtlige testfacit.
+- Dokumentere foreslaaede aendringer.
+- Bevare testdata, parametre og kontrakter.
+- Kontrollere fingerprints og integritet.
+- Returnere et selvstaendigt revisionsforslag.
+
+Ingen AI-kald.
+Ingen sandbox-eksekvering under revisionen.
+Ingen automatisk revision.
+Ingen permanent lagring.
+
+Alle tests genberegnes, ikke kun tidligere fejlede tests.
+
+Et tidligere bestaaet testresultat er ikke bevis for,
+at det oprindelige testfacit var korrekt.
+
+Revisionen dokumenterer derfor ogsaa aendringer af
+tidligere bestaaede testfacit.
+
+Efterfoelgende metodevalidering skal genberegne
+kontrolfacit og ikke blot stole paa revisionsforslaget.
+
+
+### Funktionstest
+
+Oprindelig metodevalidering:
+
+- 6 bestaaede tests.
+- 3 fejlede tests.
+
+Deterministisk revision:
+
+- 9 testfacit genberegnet.
+- 3 testfacit foreslaaet aendret.
+- 3 tidligere fejlede testfacit korrigeret.
+- 0 tidligere bestaaede testfacit aendret.
+- 0 AI-kald.
+- 0 sandbox-kald under revisionen.
+- Revisionstid: 0.022426 sekunder.
+
+Efterfoelgende metodevalidering:
+
+- 9 bestaaede tests.
+- 0 fejlede tests.
+
+Samlet terminaltid: 1.70 sekunder.
+
+Oprindelige kandidater og revisionsinput bevaret.
+
+Resultatkontrakten blev eksplicit tilpasset i en
+midlertidig testkopi inden funktionstesten.
+
+Kontrakttilpasningen var ikke en del af den
+automatiske revisionsfunktion.
+
+
+### Afsløring af tidligere skjulte programfejl
+
+Permanente regressionstests demonstrerer et scenarie,
+hvor et analyseprogram og et oprindeligt AI-facit
+er enige om et forkert resultat.
+
+Den deterministiske revision identificerer baade:
+
+- Et forkert facit i en tidligere fejlet test.
+- Et forkert facit i en tidligere bestaaet test.
+
+Den efterfoelgende validering afsloerer dermed en
+tidligere skjult programfejl.
+
+Antallet af bestaaede tests er ikke alene et
+tilstraekkeligt kvalitetsmaal.
+
+Permanente regressionstests:
+
+tests/test_roerbot_expectation_revision.py
+
+24/24 bestaaet.
+
+
+## 7. Samlet regressionstest
+
+Tidligere regressionstests:              225
+ExpressionTypeValidation:                 39
+AnalysisControlPlanner:                   32
+ControlIntegration:                       19
+ControlRevision:                          31
+ExpectationRevision:                      24
+
+Samlet:                                  370
+
+Resultat: 370/370 BESTAAET.
+
+De permanente tests anvender syntetiske data og
+simulerede AI-svar, hvor relevant.
+
+De separate funktionstests anvender rigtig
+sandbox-eksekvering.
+
+
+## 8. Bevaret udviklingsgrundlag
+
+Oprindelig parameteriseret kandidat:
+
+/home/media/.local/state/roerbot/development/2026-11-27/
+roerbot_parameterized_candidate_7qh4bg7d.json
+
+Manuelt udarbejdet kontrolkandidat:
+
+/home/media/.local/state/roerbot/development/2026-12-03/
+roerbot_manual_control_candidate_epalzc6q.json
+
+Begge filer blev anvendt i dagens funktionstests.
+
+Begge filer blev verificeret uaendrede.
+
+Udviklingskandidater skal ikke indgaa i Git.
+
+
+## 9. Implementeret, testet og ikke godkendt
+
+IMPLEMENTERET:
+
+- Statisk typevalidering.
+- Deklarative kontrolplaner.
+- Deterministisk evaluering.
+- Integration i MethodValidation.
+- Integration i MethodRevision.
+- Deterministiske revisionsforslag.
+- Sporbarhed og integritetskontrol.
+
+TESTET:
+
+- 370 permanente regressionstests.
+- Integreret sandbox-validering.
+- Afvisning af fejlbehaeftet analyseprogram.
+- Deterministisk revision af tidligere testfacit.
+- Bevarelse af oprindelige kandidater.
+
+IKKE FAERDIGIMPLEMENTERET:
+
+- Faglig kontrol af resultatkontraktens gennemfoerlighed.
+- Fuldt automatisk generering af accepterede kontrolplaner.
+- Integration i MethodReview.
+- Automatisk revision af analyseprogrammer.
+- Parameterbaseret permanent metodehukommelse.
+- Genanvendelse paa tvaers af projekter.
+- Samlet automatisk orkestrering.
+
+Den gennemfoerte funktionstest anvendte en manuelt
+udarbejdet kontrolplan.
+
+Der er endnu ikke demonstreret en fuldt automatisk
+genereret og accepteret kontrolplan fra AI.
+
+Ingen automatisk faglig godkendelse.
+Ingen automatisk permanent metodeindlaering.
+Ingen produktionssikkerhedsgodkendelse.
+
+
+## 10. Kendte begraensninger og udestaaender
+
+- Null-haandtering skal afklares fagligt inden
+  resultatkontrakten fastlaegges.
+- Numeriske domaener, enheder og praecision kraever
+  yderligere kontrol.
+- Parameterreferencer alene beviser ikke, at en
+  parameter har en reel effekt paa beregningen.
+- Kontrolplanens faglige betydning er ikke bevist
+  gennem strukturel validering.
+- To beregningsmetoder kan dele samme faglige fejl.
+- Revisionsrapportens interne fingerprints er
+  konsistenskontrol, ikke autenticitetskontrol.
+- Resultatkontrakten skal beskyttes mod skjulte
+  aendringer under revision.
+- Eksisterende analyseprogrammer skal gennemgaas for
+  skjulte parameterstandardvaerdier og brede
+  exception-handlere.
+- Integrationen i permanent metodehukommelse skal
+  have eksplicitte afvisningsregler for endnu
+  ikke understøttede revisionsgrundlag.
+- Legacy-validering og AI-genberegning maa ikke
+  anvendes som skjult fallback.
+
+
+## 11. Fortsaettelsespunkt
+
+Naeste udviklingsetape:
+
+1. Etabler faglig og teknisk gennemfoerlighedskontrol
+   af resultatkontrakten inden programgenerering.
+
+2. Afklar nullable resultatfelter, manglende
+   identifikationsnumre og datakvalitetsregler.
+
+3. Forbedr ControlPlanners strukturerede fejlfeedback
+   og demonstrer automatisk generering af en gyldig
+   kontrolplan uden manuel konstruktion.
+
+4. Integrer kontrolplanlaegning og deterministiske
+   testfacit i MethodReview.
+
+5. Etabler kontrolleret revision af analyseprogrammer.
+
+6. Implementer parameterbaseret metodehukommelse
+   og genanvendelse paa tvaers af projekter.
+
+7. Etabler samlet backend-orkestrering.
+
+Eksisterende planlaegningsfunktionalitet skal bevares.
+
+Rørbot skal paa sigt kunne vaelge semantisk mellem
+hurtig informationsudtraekning, undersoegende analyse
+og eksisterende planlaegningsfunktionalitet.
+
+Ingen for tidlig integration i brugerfladen.
+
+Udviklingen fortsaetter fra backend med
+370 bestaaede permanente regressionstests.

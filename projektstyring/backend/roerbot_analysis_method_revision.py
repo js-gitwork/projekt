@@ -50,7 +50,7 @@ from projektstyring.backend.roerbot_analysis_parameter_contract import (
 )
 
 
-REVISION_VERSION = "1.0-development"
+REVISION_VERSION = "1.2-development"
 
 ALLOWED_CLASSIFICATIONS = frozenset({
     "program_error",
@@ -324,6 +324,346 @@ def validate_revision_diagnosis(
 
     return deepcopy(diagnosis)
 
+# ============================================================
+# DETERMINISTISK REVISIONSGRUNDLAG
+# ============================================================
+
+def _resolve_revision_test_basis(
+    *,
+    design: dict[str, Any],
+    validation: dict[str, Any],
+    dataset_schema: dict[str, Any],
+    result_contract: dict[str, Any] | None,
+    parameter_contract: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Identificer og kontrollér revisionens testgrundlag.
+
+    Understøtter både oprindelige AI-genererede testfacit
+    og deterministisk beregnede testfacit.
+
+    Ingen AI-kald, programeksekvering eller ændring
+    af det oprindelige testgrundlag.
+    """
+
+    from projektstyring.backend.roerbot_analysis_result_contract import (
+        normalize_analysis_result,
+    )
+
+    from projektstyring.backend.roerbot_analysis_method_validation import (
+        canonical_json,
+    )
+
+    contract_arguments = (
+        {"parameter_contract": parameter_contract}
+        if parameter_contract is not None
+        else {}
+    )
+
+    original_cases = validate_test_cases(
+        design["test_cases"],
+        **contract_arguments,
+    )
+
+    original_hash = fingerprint(original_cases)
+
+    if design.get("test_suite_fingerprint") != original_hash:
+
+        raise AnalysisMethodRevisionError(
+            "Det oprindelige testdesigns "
+            "fingeraftryk er inkonsistent."
+        )
+
+    # --------------------------------------------------------
+    # EKSISTERENDE VALIDERING UDEN KONTROLPLAN
+    # --------------------------------------------------------
+
+    control_keys = {
+        "deterministic_control_applied",
+        "control_expectations",
+        "control_plan_fingerprint",
+        "original_test_suite_fingerprint",
+        "expectation_source",
+        "expectation_conflict_count",
+        "expectation_conflicts_present",
+    }
+
+    deterministic_present = bool(
+        control_keys.intersection(validation)
+    )
+
+    if not deterministic_present:
+
+        if (
+            validation.get("test_suite_fingerprint")
+            != original_hash
+        ):
+
+            raise AnalysisMethodRevisionError(
+                "Testgrundlagets fingeraftryk er ændret."
+            )
+
+        return {
+            "expectation_source": "original_test_design",
+            "test_cases": original_cases,
+            "original_test_suite_fingerprint": original_hash,
+            "effective_test_suite_fingerprint": original_hash,
+            "deterministic_control_applied": False,
+        }
+
+    # --------------------------------------------------------
+    # DETERMINISTISK VALIDERING
+    # --------------------------------------------------------
+
+    if (
+        validation.get("deterministic_control_applied")
+        is not True
+        or validation.get("expectation_source")
+        != "deterministic_control_plan"
+        or result_contract is None
+        or parameter_contract is None
+    ):
+
+        raise AnalysisMethodRevisionError(
+            "Ufuldstændigt deterministisk revisionsgrundlag."
+        )
+
+    control = validation.get("control_expectations")
+
+    if not isinstance(control, dict):
+
+        raise AnalysisMethodRevisionError(
+            "Deterministiske testfacit mangler."
+        )
+
+    if (
+        control.get("status")
+        != "control_expectations_prepared"
+        or control.get("original_test_suite_preserved")
+        is not True
+        or control.get("method_memory_allowed")
+        is not False
+        or validation.get("method_memory_allowed")
+        is not False
+        or type(control.get("ai_calls")) is not int
+        or control["ai_calls"] != 0
+    ):
+
+        raise AnalysisMethodRevisionError(
+            "Ugyldig status for deterministisk kontrol."
+        )
+
+    control_hash = control.get(
+        "control_plan_fingerprint"
+    )
+
+    if (
+        not isinstance(control_hash, str)
+        or len(control_hash) != 64
+        or any(
+            character not in "0123456789abcdef"
+            for character in control_hash
+        )
+        or validation.get("control_plan_fingerprint")
+        != control_hash
+    ):
+
+        raise AnalysisMethodRevisionError(
+            "Kontrolplanens fingeraftryk er inkonsistent."
+        )
+
+    expected_metadata = {
+        "dataset_schema_fingerprint": fingerprint(
+            dataset_schema
+        ),
+        "original_test_suite_fingerprint": original_hash,
+        "result_contract_fingerprint": (
+            result_contract_fingerprint(
+                result_contract
+            )
+        ),
+        "parameter_contract_fingerprint": (
+            parameter_contract_fingerprint(
+                parameter_contract
+            )
+        ),
+    }
+
+    for key, expected_value in expected_metadata.items():
+
+        if control.get(key) != expected_value:
+
+            raise AnalysisMethodRevisionError(
+                "Kontrolgrundlagets integritet "
+                f"kunne ikke verificeres: {key}."
+            )
+
+    if (
+        validation.get("original_test_suite_fingerprint")
+        != original_hash
+    ):
+
+        raise AnalysisMethodRevisionError(
+            "Det oprindelige testgrundlag er inkonsistent."
+        )
+
+    # --------------------------------------------------------
+    # KONTROL AF EFFEKTIV TESTPAKKE
+    # --------------------------------------------------------
+
+    effective_cases = validate_test_cases(
+        control["test_cases"],
+        **contract_arguments,
+    )
+
+    effective_hash = fingerprint(effective_cases)
+
+    if (
+        control.get("effective_test_suite_fingerprint")
+        != effective_hash
+        or validation.get("test_suite_fingerprint")
+        != effective_hash
+    ):
+
+        raise AnalysisMethodRevisionError(
+            "Det effektive testgrundlags "
+            "fingeraftryk er inkonsistent."
+        )
+
+    if len(original_cases) != len(effective_cases):
+
+        raise AnalysisMethodRevisionError(
+            "Antallet af tests er ændret."
+        )
+
+    comparisons = control.get("comparisons")
+
+    if (
+        not isinstance(comparisons, list)
+        or len(comparisons) != len(original_cases)
+        or any(
+            not isinstance(item, dict)
+            for item in comparisons
+        )
+    ):
+
+        raise AnalysisMethodRevisionError(
+            "Dokumentation af kontrolfacit er ufuldstændig."
+        )
+
+    matching_count = 0
+
+    # --------------------------------------------------------
+    # KONTROL AF HVERT ENKELT TESTFACIT
+    # --------------------------------------------------------
+
+    for original, effective, comparison in zip(
+        original_cases,
+        effective_cases,
+        comparisons,
+    ):
+
+        original_structure = {
+            key: value
+            for key, value in original.items()
+            if key != "expected_result"
+        }
+
+        effective_structure = {
+            key: value
+            for key, value in effective.items()
+            if key != "expected_result"
+        }
+
+        if (
+            canonical_json(original_structure)
+            != canonical_json(effective_structure)
+        ):
+
+            raise AnalysisMethodRevisionError(
+                "Deterministisk kontrol har ændret "
+                "andet end forventede resultater."
+            )
+
+        original_expected = normalize_analysis_result(
+            original["expected_result"],
+            contract=result_contract,
+        )
+
+        effective_expected = normalize_analysis_result(
+            effective["expected_result"],
+            contract=result_contract,
+        )
+
+        matches = (
+            canonical_json(original_expected)
+            == canonical_json(effective_expected)
+        )
+
+        expected_comparison = {
+            "name": original["name"],
+            "original_expected_result": original_expected,
+            "original_expected_fingerprint": fingerprint(
+                original_expected
+            ),
+            "deterministic_expected_result": effective_expected,
+            "deterministic_expected_fingerprint": fingerprint(
+                effective_expected
+            ),
+            "matches_original_expectation": matches,
+            "input_fingerprint": fingerprint(
+                original["data"]
+            ),
+            "parameter_fingerprint": fingerprint(
+                original["parameters"]
+            ),
+        }
+
+        for key, expected_value in (
+            expected_comparison.items()
+        ):
+
+            if (
+                key not in comparison
+                or canonical_json(comparison[key])
+                != canonical_json(expected_value)
+            ):
+
+                raise AnalysisMethodRevisionError(
+                    "Dokumentationen af kontrolfacit "
+                    f"er inkonsistent: "
+                    f"{original['name']}: {key}."
+                )
+
+        matching_count += int(matches)
+
+    different_count = (
+        len(original_cases) - matching_count
+    )
+
+    if (
+        control.get("test_count") != len(original_cases)
+        or control.get("matching_count") != matching_count
+        or control.get("different_count") != different_count
+        or validation.get("expectation_conflict_count")
+        != different_count
+        or validation.get("expectation_conflicts_present")
+        is not (different_count > 0)
+    ):
+
+        raise AnalysisMethodRevisionError(
+            "Optællingen af afvigende testfacit "
+            "er inkonsistent."
+        )
+
+    return {
+        "expectation_source": "deterministic_control_plan",
+        "test_cases": effective_cases,
+        "original_test_suite_fingerprint": original_hash,
+        "effective_test_suite_fingerprint": effective_hash,
+        "control_plan_fingerprint": control_hash,
+        "deterministic_control_applied": True,
+        "expectation_conflict_count": different_count,
+    }
 
 # ============================================================
 # KLARGØRING AF REVISIONSGRUNDLAG
@@ -478,25 +818,15 @@ def prepare_revision_context(
     # Kontrol af testgrundlag
     # --------------------------------------------------------
 
-    cases = validate_test_cases(
-        design["test_cases"],
-        **(
-            {"parameter_contract": parameter_contract}
-            if parameter_contract is not None
-            else {}
-        ),
+    test_basis = _resolve_revision_test_basis(
+        design=design,
+        validation=validation,
+        dataset_schema=dataset_schema,
+        result_contract=result_contract,
+        parameter_contract=parameter_contract,
     )
 
-    test_hash = fingerprint(cases)
-
-    if (
-        design.get("test_suite_fingerprint") != test_hash
-        or validation.get("test_suite_fingerprint") != test_hash
-    ):
-        raise AnalysisMethodRevisionError(
-            "Testgrundlagets fingeraftryk er ændret."
-        )
-
+    cases = test_basis["test_cases"]
     results = validation.get("results")
 
     if (
@@ -534,6 +864,45 @@ def prepare_revision_context(
         raise AnalysisMethodRevisionError(
             "Ugyldig teststatus."
         )
+
+    # --------------------------------------------------------
+    # KONTROL AF ANVENDTE DETERMINISTISKE FACIT
+    # --------------------------------------------------------
+
+    if test_basis["deterministic_control_applied"]:
+
+        from projektstyring.backend.roerbot_analysis_result_contract import (
+            normalize_analysis_result,
+        )
+
+        from projektstyring.backend.roerbot_analysis_method_validation import (
+            canonical_json,
+        )
+
+        for case, result in zip(cases, results):
+
+            expected = normalize_analysis_result(
+                case["expected_result"],
+                contract=result_contract,
+            )
+
+            if (
+                "expected_result" not in result
+                or canonical_json(result["expected_result"])
+                != canonical_json(expected)
+                or result.get("expected_fingerprint")
+                != fingerprint(expected)
+                or result.get("input_fingerprint")
+                != fingerprint(case["data"])
+                or result.get("parameter_fingerprint")
+                != fingerprint(case["parameters"])
+            ):
+
+                raise AnalysisMethodRevisionError(
+                    "Valideringsresultatet svarer ikke "
+                    "til det deterministiske testgrundlag: "
+                    + case["name"]
+                )
 
     failed_results = [
         item
@@ -581,6 +950,35 @@ def prepare_revision_context(
         "parameter_contract": parameter_contract,
         "failed_test_cases": failed_cases,
         "failed_test_results": failed_results,
+
+        **(
+            {
+                "expectation_source": (
+                    test_basis["expectation_source"]
+                ),
+                "deterministic_control_applied": True,
+                "control_plan_fingerprint": (
+                    test_basis["control_plan_fingerprint"]
+                ),
+                "original_test_suite_fingerprint": (
+                    test_basis[
+                        "original_test_suite_fingerprint"
+                    ]
+                ),
+                "effective_test_suite_fingerprint": (
+                    test_basis[
+                        "effective_test_suite_fingerprint"
+                    ]
+                ),
+                "expectation_conflict_count": (
+                    test_basis[
+                        "expectation_conflict_count"
+                    ]
+                ),
+            }
+            if test_basis["deterministic_control_applied"]
+            else {}
+        ),
     })
 
 
@@ -663,9 +1061,44 @@ def diagnose_analysis_method_failure(
         "status": "diagnosis_completed",
         "context_fingerprint": context_hash,
         "code_fingerprint": program["code_fingerprint"],
-        "test_suite_fingerprint": review[
-            "test_design"
-        ]["test_suite_fingerprint"],
+        "test_suite_fingerprint": (
+            context["effective_test_suite_fingerprint"]
+            if context.get(
+                "deterministic_control_applied"
+            ) is True
+            else review["test_design"][
+                "test_suite_fingerprint"
+            ]
+        ),
+
+        **(
+            {
+                "expectation_source": (
+                    context["expectation_source"]
+                ),
+                "deterministic_control_applied": True,
+                "original_test_suite_fingerprint": (
+                    context[
+                        "original_test_suite_fingerprint"
+                    ]
+                ),
+                "effective_test_suite_fingerprint": (
+                    context[
+                        "effective_test_suite_fingerprint"
+                    ]
+                ),
+                "control_plan_fingerprint": (
+                    context["control_plan_fingerprint"]
+                ),
+                "expectation_conflict_count": (
+                    context["expectation_conflict_count"]
+                ),
+            }
+            if context.get(
+                "deterministic_control_applied"
+            ) is True
+            else {}
+        ),
         "result_contract_fingerprint": program.get(
             "result_contract_fingerprint"
         ),
@@ -821,6 +1254,19 @@ def recalculate_test_expectations(
         program=program,
         review=review,
     )
+
+    # --------------------------------------------------------
+    # BESKYTTELSE AF DETERMINISTISKE TESTFACIT
+    # --------------------------------------------------------
+
+    if context.get("deterministic_control_applied") is True:
+
+        raise AnalysisMethodRevisionError(
+            "AI-baseret genberegning af deterministiske "
+            "testfacit er ikke tilladt. "
+            "Undersøg analyseprogrammet og det "
+            "faglige kontrolgrundlag i stedet."
+        )
 
     if (
         not isinstance(test_names, list)
@@ -1185,6 +1631,363 @@ def recalculate_test_expectations(
         "previous_expectations_visible": False,
         "actual_results_visible": False,
         "diagnosis_visible": False,
+        "revision_verified": False,
+        "candidate_modified": False,
+        "automatic_revision_allowed": False,
+        "method_memory_allowed": False,
+        "business_meaning_verified": False,
+        "production_security_approved": False,
+    }
+
+# ============================================================
+# DETERMINISTISK REVISION AF TIDLIGERE TESTFACIT
+# ============================================================
+
+def recalculate_test_expectations_deterministically(
+    *,
+    question: str,
+    dataset_schema: dict[str, Any],
+    evidence: list[dict[str, Any]],
+    program: dict[str, Any],
+    review: dict[str, Any],
+    control_plan: dict[str, Any],
+) -> dict[str, Any]:
+    """Udarbejd et deterministisk revisionsforslag.
+
+    Ansvar:
+        Kontrollere det oprindelige revisionsgrundlag.
+        Beregne samtlige testfacit gennem ControlPlanner.
+        Dokumentere forskelle fra det oprindelige testdesign.
+        Bevare testdata, parametre og kontrakter.
+
+    Begraensninger:
+        Ingen AI-kald.
+        Ingen eksekvering af analyseprogrammet.
+        Ingen aendring af kontrolplanen.
+        Ingen automatisk revision eller permanent lagring.
+        Ingen automatisk faglig godkendelse.
+    """
+
+    from projektstyring.backend.roerbot_analysis_method_validation import (
+        prepare_control_expectations,
+    )
+
+    started = perf_counter()
+
+    # --------------------------------------------------------
+    # VALIDÉR OPRINDELIGT REVISIONSGRUNDLAG
+    # --------------------------------------------------------
+
+    context = prepare_revision_context(
+        question=question,
+        dataset_schema=dataset_schema,
+        evidence=evidence,
+        program=program,
+        review=review,
+    )
+
+    if context.get("deterministic_control_applied") is True:
+
+        raise AnalysisMethodRevisionError(
+            "Metoden er allerede valideret med "
+            "deterministiske testfacit. "
+            "Undersøg analyseprogrammet og det "
+            "faglige kontrolgrundlag i stedet."
+        )
+
+    result_contract = context["result_contract"]
+    parameter_contract = context["parameter_contract"]
+
+    if (
+        result_contract is None
+        or parameter_contract is None
+    ):
+
+        raise AnalysisMethodRevisionError(
+            "Deterministisk revision kræver både "
+            "resultatkontrakt og parameterkontrakt."
+        )
+
+    # --------------------------------------------------------
+    # BEVAR OPRINDELIGT GRUNDLAG
+    # --------------------------------------------------------
+
+    original_input = {
+        "question": question,
+        "dataset_schema": dataset_schema,
+        "evidence": evidence,
+        "program": program,
+        "review": review,
+        "control_plan": control_plan,
+    }
+
+    original_input_hash = fingerprint(
+        original_input
+    )
+
+    original_cases = validate_test_cases(
+        review["test_design"]["test_cases"],
+        parameter_contract=parameter_contract,
+    )
+
+    original_hash = fingerprint(original_cases)
+
+    control_hash = fingerprint(control_plan)
+
+    # --------------------------------------------------------
+    # UAFHÆNGIG DETERMINISTISK BEREGNING
+    # --------------------------------------------------------
+    #
+    # Beregn alle testfacit, ikke kun de tidligere
+    # fejlede tests.
+    #
+    # Et tidligere bestået testresultat er ikke bevis
+    # for, at det oprindelige AI-facit var korrekt.
+    #
+    # Analyseprogrammets kode og faktiske resultater
+    # videregives ikke til kontrolberegningen.
+
+    try:
+
+        expectations = prepare_control_expectations(
+            test_cases=deepcopy(original_cases),
+            control_plan=deepcopy(control_plan),
+            dataset_schema=deepcopy(dataset_schema),
+            result_contract=deepcopy(result_contract),
+            parameter_contract=deepcopy(
+                parameter_contract
+            ),
+        )
+
+    except Exception as error:
+
+        raise AnalysisMethodRevisionError(
+            "Deterministisk revision kunne ikke "
+            f"gennemføres: {error}"
+        ) from error
+
+    # --------------------------------------------------------
+    # KONTROLLÉR BEREGNINGENS INTEGRITET
+    # --------------------------------------------------------
+
+    expected_metadata = {
+        "status": "control_expectations_prepared",
+        "original_test_suite_fingerprint": original_hash,
+        "control_plan_fingerprint": control_hash,
+        "dataset_schema_fingerprint": fingerprint(
+            dataset_schema
+        ),
+        "result_contract_fingerprint": (
+            result_contract_fingerprint(result_contract)
+        ),
+        "parameter_contract_fingerprint": (
+            parameter_contract_fingerprint(
+                parameter_contract
+            )
+        ),
+        "original_test_suite_preserved": True,
+        "method_memory_allowed": False,
+        "ai_calls": 0,
+    }
+
+    for key, expected_value in expected_metadata.items():
+
+        if (
+            key not in expectations
+            or type(expectations[key])
+            is not type(expected_value)
+            or expectations[key] != expected_value
+        ):
+
+            raise AnalysisMethodRevisionError(
+                "Kontrolberegningens integritet "
+                f"kunne ikke verificeres: {key}."
+            )
+
+    proposed_cases = validate_test_cases(
+        expectations["test_cases"],
+        parameter_contract=parameter_contract,
+    )
+
+    proposed_hash = fingerprint(proposed_cases)
+
+    if (
+        expectations.get(
+            "effective_test_suite_fingerprint"
+        ) != proposed_hash
+    ):
+
+        raise AnalysisMethodRevisionError(
+            "Det foreslåede testgrundlags "
+            "fingeraftryk er inkonsistent."
+        )
+
+    # Genbrug den eksisterende integritetskontrol,
+    # så revisionsforslaget følger præcis samme
+    # regler som deterministisk metodevalidering.
+
+    verification_basis = {
+        "deterministic_control_applied": True,
+        "expectation_source": (
+            "deterministic_control_plan"
+        ),
+        "control_expectations": expectations,
+        "control_plan_fingerprint": control_hash,
+        "original_test_suite_fingerprint": original_hash,
+        "test_suite_fingerprint": proposed_hash,
+        "expectation_conflict_count": (
+            expectations["different_count"]
+        ),
+        "expectation_conflicts_present": (
+            expectations["different_count"] > 0
+        ),
+        "method_memory_allowed": False,
+    }
+
+    verified_basis = _resolve_revision_test_basis(
+        design=review["test_design"],
+        validation=verification_basis,
+        dataset_schema=dataset_schema,
+        result_contract=result_contract,
+        parameter_contract=parameter_contract,
+    )
+
+    if (
+        verified_basis[
+            "effective_test_suite_fingerprint"
+        ] != proposed_hash
+    ):
+
+        raise AnalysisMethodRevisionError(
+            "Revisionsforslagets testgrundlag "
+            "kunne ikke verificeres."
+        )
+
+    # --------------------------------------------------------
+    # DOKUMENTÉR FORESLÅEDE ÆNDRINGER
+    # --------------------------------------------------------
+
+    previously_failed_names = {
+        case["name"]
+        for case in context["failed_test_cases"]
+    }
+
+    changes = []
+
+    for comparison in expectations["comparisons"]:
+
+        if comparison["matches_original_expectation"]:
+
+            continue
+
+        name = comparison["name"]
+
+        changes.append({
+            "test_name": name,
+            "previous_expected_result": deepcopy(
+                comparison["original_expected_result"]
+            ),
+            "proposed_expected_result": deepcopy(
+                comparison["deterministic_expected_result"]
+            ),
+            "previous_fingerprint": (
+                comparison[
+                    "original_expected_fingerprint"
+                ]
+            ),
+            "proposed_fingerprint": (
+                comparison[
+                    "deterministic_expected_fingerprint"
+                ]
+            ),
+            "previously_failed": (
+                name in previously_failed_names
+            ),
+            "reason": (
+                "Det oprindelige testfacit afviger "
+                "fra den deterministiske kontrolberegning."
+            ),
+        })
+
+    if len(changes) != expectations["different_count"]:
+
+        raise AnalysisMethodRevisionError(
+            "Antallet af foreslåede ændringer "
+            "er inkonsistent."
+        )
+
+    if fingerprint(original_input) != original_input_hash:
+
+        raise AnalysisMethodRevisionError(
+            "Det oprindelige revisionsgrundlag "
+            "er blevet ændret."
+        )
+
+    # --------------------------------------------------------
+    # RETURNÉR SELVSTÆNDIGT REVISIONSFORSLAG
+    # --------------------------------------------------------
+
+    return {
+        "revision_version": REVISION_VERSION,
+        "status": (
+            "revision_proposed"
+            if changes
+            else "recalculation_no_progress"
+        ),
+        "expectation_source": (
+            "deterministic_control_plan"
+        ),
+        "deterministic_control_applied": True,
+        "code_fingerprint": program["code_fingerprint"],
+        "context_fingerprint": fingerprint(context),
+        "original_input_fingerprint": original_input_hash,
+        "control_plan_fingerprint": control_hash,
+        "dataset_schema_fingerprint": fingerprint(
+            dataset_schema
+        ),
+        "original_test_suite_fingerprint": original_hash,
+        "proposed_test_suite_fingerprint": proposed_hash,
+        "result_contract_fingerprint": (
+            result_contract_fingerprint(result_contract)
+        ),
+        "parameter_contract_fingerprint": (
+            parameter_contract_fingerprint(
+                parameter_contract
+            )
+        ),
+        "selected_test_names": [
+            case["name"]
+            for case in original_cases
+        ],
+        "previously_failed_test_names": sorted(
+            previously_failed_names
+        ),
+        "test_count": len(original_cases),
+        "changes": changes,
+        "changed_test_count": len(changes),
+        "changed_previously_failed_count": sum(
+            change["previously_failed"]
+            for change in changes
+        ),
+        "changed_previously_passed_count": sum(
+            not change["previously_failed"]
+            for change in changes
+        ),
+        "proposed_test_cases": deepcopy(proposed_cases),
+        "parameter_coverage": deepcopy(
+            expectations["parameter_coverage"]
+        ),
+        "control_expectations": deepcopy(expectations),
+        "control_integrity_validated": True,
+        "original_test_suite_preserved": True,
+        "ai_calls": 0,
+        "sandbox_calls": 0,
+        "elapsed_seconds": round(
+            perf_counter() - started,
+            6,
+        ),
+        "program_visible_to_recalculator": False,
+        "actual_results_visible": False,
         "revision_verified": False,
         "candidate_modified": False,
         "automatic_revision_allowed": False,
